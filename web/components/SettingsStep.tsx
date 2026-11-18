@@ -250,6 +250,12 @@ function CarersTab() {
             <Field label="Training expiry">
               <input type="date" className={inputCls} value={carer.training_expiry ?? ""} onChange={(e) => patch({ training_expiry: e.target.value || null })} />
             </Field>
+            <Field label="Contract start">
+              <input type="date" className={inputCls} value={carer.contract_start_date ?? ""} onChange={(e) => patch({ contract_start_date: e.target.value || null })} />
+            </Field>
+            <Field label="Contract finish (blank = ongoing)">
+              <input type="date" className={inputCls} value={carer.contract_finish_date ?? ""} onChange={(e) => patch({ contract_finish_date: e.target.value || null })} />
+            </Field>
             <label className="flex items-center gap-2 self-end pb-1 text-sm">
               <input type="checkbox" className="accent-[#0f7b6c]" checked={carer.active} onChange={(e) => patch({ active: e.target.checked })} />
               Active in planning

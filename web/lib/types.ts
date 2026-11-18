@@ -31,6 +31,9 @@ export interface SettingsCarer {
   skills: string[];
   dbs_expiry: string | null; // YYYY-MM-DD
   training_expiry: string | null;
+  // contract dates (later from CareLineLive contracts: start_date, finish_date); blank = no limit
+  contract_start_date?: string | null;
+  contract_finish_date?: string | null;
   active: boolean;
 }
 

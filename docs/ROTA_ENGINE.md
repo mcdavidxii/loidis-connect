@@ -22,8 +22,10 @@ published.** Prototype code: [`../engine/`](../engine/).
 |---|---|---|
 | Carer available, not on annual leave or sick | Must | Built |
 | DBS check and mandatory training current on the visit date | Must | Built |
+| Carer's contract active on the visit date (optional start and finish date, inclusive; blank = no limit). Failure reason: "contract not active". Later from CareLineLive `/carers/{carer}/contracts` (`start_date`, `finish_date`) | Must | Built |
 | Required skills present (hoist, medication, nights) | Must | Built |
 | Visit starts within its time window (±15/±30 min, set per visit) | Must | Built |
+| One client's visits never overlap after the engine moves them, unless they overlapped as booked (CareLineLive allows deliberate overlaps; those are left alone). Booked order is kept and the later visit starts no earlier than the earlier one ends, whenever both are filled. A double-up is one visit needing two carers, so it is not affected. Visits pinned for sickness cover are not paired | Must | Built |
 | Two different carers on double-up visits, starting together; each travels from and to their own places | Must | Built |
 | Client's gender preference (e.g. no male carers) | Must | Built |
 | Client's do-not-send list (carers not allowed to that client) | Must; may be **suggested** to the coordinator when it blocks a visit | Built |

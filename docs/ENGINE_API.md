@@ -257,6 +257,19 @@ entry of `time_notes` (same carer, start moved). `Shift (min)` is the size of th
 `arrival_tolerance_minutes`, now also in the result) or `Short gap – check travel`. In New rota mode
 the file has only the header.
 
+### `GET /runs/{id}/export/entry-by-client.csv` and `entry-by-carer.csv`
+Entry sheets for typing the suggested rota into CareLineLive by hand: by client into a Roster Plan
+(client by date grid), by carer on the live roster (select one carer's visits for a day, then
+"Allocate carer(s)"). Both are the whole run (either mode), one row per visit, UTF-8 with BOM,
+dates `dd/mm/yyyy`. Columns: `Client, Day, Date, Start, New start, Duration (min), Booking type,
+Booking ID, Currently with, Suggested carer(s), Change, Done`. `Client` is the short display name.
+`Start` is the booked start; `New start` is blank unless the plan moves it. `Currently with` is
+the carer(s) as booked or `Unallocated`. `Suggested carer(s)` lists every carer of a double-up, or
+`No carer found`. `Change` is `Change` when the suggested carers differ from the current ones.
+By client: sorted by client, date, start. By carer: a leading `Carer` column, one row per carer
+per visit (a double-up appears under each carer), sorted by carer, date, start; visits with no
+carer come first under `Unallocated`. Any other `{view}` is `404`; no result yet is `409`.
+
 ### `DELETE /runs/{id}`
 Deletes the uploaded files and the result. `{ "deleted": true }`. Idempotent in effect
 (a second call returns 404).
@@ -380,6 +393,7 @@ It holds personal data. Versioned so that a later release can read old files.
 | `carers[].available_any_time` | **Added by the service.** Boolean, default `true` (also when the key is missing, and for carers new to the file). With no working-hours blocks: `true` = available 00:00 to 24:00 every day they are not on leave, and the engine chooses their hours; `false` = not planned. Explicit blocks always win. |
 | `carers[].weekly_max_hours` | Number or `null` (rule not checked, warning raised). |
 | `carers[].dbs_expiry`, `training_expiry` | `YYYY-MM-DD` or `null`. `null` means that rule is not checked, with a warning. A date before the visit means the carer is not planned for it. |
+| `carers[].contract_start_date`, `contract_finish_date` | **Added by the service.** `YYYY-MM-DD` or `null`/missing (no limit; old files load unchanged). Both inclusive. The carer is never given a visit outside them; the unfilled reason is "contract not active". A bad date or a finish before the start is refused with `422` (counts only). Named to match CareLineLive's `/carers/{carer}/contracts` (`start_date`, `finish_date`), which will fill them later. |
 | `carers[].active` | `false` for carers who are employed but not on the rota. |
 | `clients[].gender_preference` | `"female"`, `"male"` or `null`. |
 | `clients[].do_not_send` | Carer IDs. Never booked; may be suggested as a last resort with a warning, as the engine does today. |

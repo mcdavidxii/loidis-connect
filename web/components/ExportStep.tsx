@@ -23,7 +23,7 @@ export function ExportStep() {
     );
   }
   const weekStart = Object.values(result.teams)[0]?.week_start ?? "";
-  const dl = (file: "changes.csv" | "allocation.csv" | "notes.csv") => (
+  const dl = (file: "changes.csv" | "allocation.csv" | "notes.csv" | "entry-by-client.csv" | "entry-by-carer.csv") => (
     <a className={linkCls} href={exportUrl(runId, file)} download>
       <IconDownload aria-hidden className="h-4 w-4 text-muted" />
       Download
@@ -37,6 +37,8 @@ export function ExportStep() {
     }
   }
   rows.push({ name: "allocation.csv", what: "Every booking by day and carer, unfilled ones first", action: dl("allocation.csv") });
+  rows.push({ name: "entry-by-client.csv", what: "Entry sheet for a Roster Plan: every visit by client, date and time, with the suggested carer and a Change marker", action: dl("entry-by-client.csv") });
+  rows.push({ name: "entry-by-carer.csv", what: "Entry sheet for the live roster: every visit by carer, date and time, so one carer's day is a block", action: dl("entry-by-carer.csv") });
   rows.push({
     name: "loidis-settings.json",
     what: "The settings file; keep the latest copy for next week",

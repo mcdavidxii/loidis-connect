@@ -59,6 +59,25 @@ class Pin:
     tolerance: int = 10
 
 
+def _no_overlap_pairs(visits: list[Visit]) -> list[tuple[Visit, Visit]]:
+    """Pairs (earlier, later) of one client's visits, by booked start, that did not overlap as
+    booked but could if both moved inside their windows. Overlaps that were booked stay as they
+    are. (A double-up is one Visit with carers_needed >= 2, so it is never paired with itself.)"""
+    by_client: dict[str, list[Visit]] = {}
+    for v in visits:
+        by_client.setdefault(v.client_id, []).append(v)
+    pairs = []
+    for vs in by_client.values():
+        vs = sorted(vs, key=lambda v: (v.start, v.id))
+        for i, a in enumerate(vs):
+            for b in vs[i + 1:]:
+                if a.start + a.duration > b.start:
+                    continue  # overlapped as booked: leave alone
+                if a.latest + a.duration > b.earliest:
+                    pairs.append((a, b))
+    return pairs
+
+
 def _working_days_left(problem: Problem, carer: Carer, day: int) -> int:
     return sum(
         1
@@ -162,6 +181,8 @@ def solve_day(
     }
     dist = [[tp.miles(locations[i], locations[j]) for j in range(n)] for i in range(n)]
 
+    no_overlap_pairs = _no_overlap_pairs([v for v in visits if v.id not in result.unfilled and v.id not in pins])
+
     def build(strict_pairs: bool):
         """Build the routing model. strict_pairs adds "both carers or neither" for
         double-ups; insertion heuristics cannot start from it, so it is only used to
@@ -240,6 +261,15 @@ def solve_day(
                 )
                 if strict_pairs:
                     solver.Add(routing.ActiveVar(idx) == routing.ActiveVar(a))
+
+        # a client's visits that did not overlap as booked must not overlap once moved: keep the
+        # booked order, and the later starts no earlier than the earlier ends (when both are
+        # served; the booked starts always satisfy it, so it never forces a visit to be dropped)
+        for a, b in no_overlap_pairs:
+            if a.id in first_slot and b.id in first_slot:
+                ia, ib = first_slot[a.id], first_slot[b.id]
+                ok = solver.IsGreaterOrEqualVar(time_dim.CumulVar(ib), time_dim.CumulVar(ia) + a.duration)
+                solver.Add(routing.ActiveVar(ia) * routing.ActiveVar(ib) <= ok)
 
         for vi in range(n_veh):
             routing.AddVariableMinimizedByFinalizer(time_dim.CumulVar(routing.End(vi)))

@@ -297,6 +297,35 @@ def _key_date(d):
     return (yy, mm, dd)
 
 
+def test_entry_sheets(client, two_runs):
+    imp_id, imp_res = result_of(two_runs, "improve")
+    visits = [v for rep in imp_res["teams"].values() for v in rep["visits"]]
+    cols = ["Client", "Day", "Date", "Start", "New start", "Duration (min)", "Booking type", "Booking ID",
+            "Currently with", "Suggested carer(s)", "Change", "Done"]
+    # ---- by client: one row per visit, sorted by client, date, start
+    rows = csv_download(client, imp_id, "entry-by-client.csv")
+    assert rows[0] == cols
+    body = rows[1:]
+    assert len(body) == len(visits)
+    assert all(re.fullmatch(r"[A-Za-z' -]+, [A-Z]", r[0]) for r in body)  # short name, never the full name
+    keys = [(r[0].lower(), _key_date(r[2]), r[3]) for r in body]
+    assert keys == sorted(keys)
+    assert all(r[11] == "" and r[5].isdigit() for r in body)
+    changed = sum(1 for v in visits if v["assigned"] and set(v["assigned"]) != set(v["current_assigned"]))
+    assert changed > 0 and sum(1 for r in body if r[10] == "Change") == changed
+    assert all(r[10] == "" for r in body if r[9] == "No carer found")
+    # ---- by carer: one row per carer per visit, a carer's day is one block
+    rows = csv_download(client, imp_id, "entry-by-carer.csv")
+    assert rows[0] == ["Carer"] + cols
+    body = rows[1:]
+    assert len(body) == sum(max(1, len(v["assigned"])) for v in visits)
+    keys = [(0 if r[0] == "Unallocated" else 1, r[0].lower(), _key_date(r[3]), r[4]) for r in body]
+    assert keys == sorted(keys)
+    assert all(r[0] in r[10] for r in body if r[0] != "Unallocated")
+    assert client.get(f"/runs/{imp_id}/export/entry-by-nobody.csv").status_code == 404
+    assert client.get("/runs/nope/export/entry-by-client.csv").status_code == 404
+
+
 def test_exports(client, two_runs):
     new_id, new_res = result_of(two_runs, "new")
     imp_id, imp_res = result_of(two_runs, "improve")

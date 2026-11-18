@@ -53,6 +53,15 @@ class Carer:
     dbs_expiry: date
     training_expiry: date
     availability: list[Block] = field(default_factory=list)
+    # contract dates (CareLineLive: /carers/{carer}/contracts start_date, finish_date); None = no
+    # limit. The carer may only be given visits on dates from the start to the finish, inclusive.
+    contract_start_date: date | None = None
+    contract_finish_date: date | None = None
+
+    def contract_active_on(self, when: date) -> bool:
+        return (self.contract_start_date is None or self.contract_start_date <= when) and (
+            self.contract_finish_date is None or when <= self.contract_finish_date
+        )
 
     def blocks_on(self, day: int) -> list[Block]:
         return [b for b in self.availability if b.day == day]
@@ -188,6 +197,10 @@ class Problem:
                     "dbs_expiry": date.fromisoformat(c["dbs_expiry"]),
                     "training_expiry": date.fromisoformat(c["training_expiry"]),
                     "availability": [Block(**b) for b in c["availability"]],
+                    **{
+                        k: date.fromisoformat(c[k]) if c.get(k) else None
+                        for k in ("contract_start_date", "contract_finish_date")
+                    },
                 }
             )
             for c in d["carers"]

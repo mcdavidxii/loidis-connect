@@ -23,7 +23,7 @@ from .continuity import parse_continuity
 from .draftcheck import parse_draft
 from .errors import ServiceError
 from .matching import match_carers
-from .result import allocation_csv, changes_csv, notes_csv
+from .result import allocation_csv, changes_csv, entry_csv, notes_csv
 from .runs import RunStore
 from .schedules import learn, parse_client_list, scheduled_bookings
 from .settings_file import SettingsFile
@@ -252,6 +252,15 @@ def create_app(store: RunStore | None = None) -> FastAPI:
         if run.result is None:
             raise ServiceError("No result yet.", 409)
         return _download(notes_csv(run.result), "notes.csv", "text/csv", bom=True)
+
+    @app.get("/runs/{run_id}/export/entry-by-{view}.csv")
+    async def export_entry(run_id: str, view: str):
+        if view not in ("client", "carer"):
+            raise ServiceError("Not found.", 404)
+        run = get_run(run_id)
+        if run.result is None:
+            raise ServiceError("No result yet.", 409)
+        return _download(entry_csv(run.result, view), f"entry-by-{view}.csv", "text/csv", bom=True)
 
     @app.post("/sync")
     async def sync(request: Request):

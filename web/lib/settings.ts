@@ -38,6 +38,8 @@ export function blankCarer(id: string, name: string, teams: string[]): SettingsC
     skills: [],
     dbs_expiry: null,
     training_expiry: null,
+    contract_start_date: null,
+    contract_finish_date: null,
     active: true,
   };
 }

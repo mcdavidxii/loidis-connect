@@ -510,6 +510,8 @@ def build(
                         max(0, int(round(sc.weekly_max_hours * 60)) - other_min)
                         if sc and sc.weekly_max_hours else UNLIMITED_MINUTES),
                     dbs_expiry=dbs, training_expiry=tr, availability=blocks,
+                    contract_start_date=sc.contract_start_date if sc else None,
+                    contract_finish_date=sc.contract_finish_date if sc else None,
                 )
             )
         total_minutes = sum(b.duration * b.expected for b in bs)

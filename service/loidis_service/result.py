@@ -584,3 +584,43 @@ def allocation_csv(result: dict) -> str:
                                                                 new_start] + tail + [other, compared, ""]))
     rows.sort(key=lambda r: r[:4])
     return to_csv([ALLOCATION_COLUMNS] + [r[4] for r in rows])
+
+
+ENTRY_COLUMNS = ["Client", "Day", "Date", "Start", "New start", "Duration (min)", "Booking type", "Booking ID",
+                 "Currently with", "Suggested carer(s)", "Change", "Done"]
+
+
+def entry_csv(result: dict, view: str) -> str:
+    """The sheet the coordinator types the suggested rota in from. `view` is "client" (sorted by
+    client, date, start) or "carer" (sorted by carer, date, start: one row per carer per visit,
+    with a leading Carer column, so a carer's day is one block). Unfilled visits sort first in the
+    carer view, under "Unallocated"."""
+    from datetime import date
+
+    rows = []
+    for rep in result["teams"].values():
+        names = {c["id"]: c["name"] for c in rep["carers"]}
+        clients = {c["id"]: c["display_name"] for c in rep["clients"]}
+        monday = date.fromisoformat(rep["week_start"])
+        for v in rep["visits"]:
+            iso = (monday + timedelta(days=v["day"])).isoformat()
+            booked = v["preferred_start"]
+            assigned = [names.get(k, k) for k in v["assigned"]]
+            cur = [names.get(k, k) for k in v["current_assigned"]]
+            client = clients.get(v["client_id"], "")
+            changed = bool(v["assigned"]) and set(v["assigned"]) != set(v["current_assigned"])
+            new_start = clock(v["start"]) if v["assigned"] and v["start"] != booked else ""
+            cells = [client, _day(iso), _uk(iso), clock(booked), new_start, v["duration"], v["booking_type"],
+                     v["booking_id"] or NOT_GENERATED, "; ".join(cur) or "Unallocated",
+                     "; ".join(assigned) or "No carer found", "Change" if changed else "", ""]
+            if view == "client":
+                rows.append((client.lower(), iso, booked, v["booking_id"] or "", cells))
+            elif assigned:
+                for k in assigned:
+                    rows.append((1, k.lower(), iso, booked, v["booking_id"] or "", [k] + cells))
+            else:
+                rows.append((0, "", iso, booked, v["booking_id"] or "", ["Unallocated"] + cells))
+    rows.sort(key=lambda r: r[:-1])
+    if view == "client":
+        return to_csv([ENTRY_COLUMNS] + [r[-1] for r in rows])
+    return to_csv([["Carer"] + ENTRY_COLUMNS] + [r[-1] for r in rows])

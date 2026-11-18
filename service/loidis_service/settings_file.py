@@ -79,6 +79,9 @@ class CarerSettings:
     skills: list[str] = field(default_factory=list)
     dbs_expiry: date | None = None
     training_expiry: date | None = None
+    # blank = no limit (later from CareLineLive /carers/{carer}/contracts start_date, finish_date)
+    contract_start_date: date | None = None
+    contract_finish_date: date | None = None
     active: bool = True
     # no working-hours blocks and True (the default): available 00:00-24:00 every day; the engine
     # chooses their hours. Explicit blocks always win. False with no blocks: not planned.
@@ -235,6 +238,8 @@ class SettingsFile:
                 "weekly_max_hours": c.weekly_max_hours, "skills": c.skills,
                 "dbs_expiry": c.dbs_expiry.isoformat() if c.dbs_expiry else None,
                 "training_expiry": c.training_expiry.isoformat() if c.training_expiry else None,
+                "contract_start_date": c.contract_start_date.isoformat() if c.contract_start_date else None,
+                "contract_finish_date": c.contract_finish_date.isoformat() if c.contract_finish_date else None,
                 "active": c.active, "available_any_time": c.available_any_time,
             }
 
@@ -291,7 +296,7 @@ class SettingsFile:
             if not isinstance(agency.get(key), (int, float)) or isinstance(agency.get(key), bool):
                 raise ServiceError(f"The settings file has a bad value for agency.{key}.", 422)
 
-        bad_hours = bad_date = 0
+        bad_hours = bad_date = bad_contract = bad_contract_order = 0
         carers: list[CarerSettings] = []
         for c in raw.get("carers", []):
             if not isinstance(c, dict) or not c.get("id"):
@@ -317,6 +322,17 @@ class SettingsFile:
                 except (TypeError, ValueError):
                     dates[k] = None
                     bad_date += 1
+            contract = {}
+            for k in ("contract_start_date", "contract_finish_date"):
+                v = c.get(k)
+                try:
+                    contract[k] = date.fromisoformat(v) if v else None
+                except (TypeError, ValueError):
+                    contract[k] = None
+                    bad_contract += 1
+            if (contract["contract_start_date"] and contract["contract_finish_date"]
+                    and contract["contract_finish_date"] < contract["contract_start_date"]):
+                bad_contract_order += 1
             wmax = c.get("weekly_max_hours")
             carers.append(
                 CarerSettings(
@@ -325,6 +341,8 @@ class SettingsFile:
                     weekly_max_hours=float(wmax) if isinstance(wmax, (int, float)) and wmax > 0 else None,
                     skills=list(c.get("skills") or []),
                     dbs_expiry=dates["dbs_expiry"], training_expiry=dates["training_expiry"],
+                    contract_start_date=contract["contract_start_date"],
+                    contract_finish_date=contract["contract_finish_date"],
                     active=c.get("active", True) is not False,
                     available_any_time=c.get("available_any_time", True) is not False,
                 )
@@ -333,6 +351,12 @@ class SettingsFile:
             raise ServiceError(f"{bad_hours} working-hours block(s) in the settings file are not HH:MM.", 422)
         if bad_date:
             raise ServiceError(f"{bad_date} DBS or training date(s) in the settings file are not YYYY-MM-DD.", 422)
+        if bad_contract:
+            raise ServiceError(
+                f"{bad_contract} contract start or finish date(s) in the settings file are not YYYY-MM-DD.", 422)
+        if bad_contract_order:
+            raise ServiceError(
+                f"{bad_contract_order} carer(s) in the settings file have a contract finish date before the start date.", 422)
 
         clients: list[ClientSettings] = []
         for c in raw.get("clients", []):

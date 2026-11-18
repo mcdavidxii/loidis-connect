@@ -133,3 +133,32 @@ def test_search_seconds_default_and_range():
     for bad in (0, 121, "x", None):
         with pytest.raises(ServiceError):
             SettingsFile.from_dict({**base, "agency": {"search_seconds_per_day": bad}})
+
+
+def test_contract_dates_optional_round_trip_and_validated():
+    old = {"version": 2, "clients": [], "carers": [{"id": "K1"}]}
+    c = SettingsFile.from_dict(old).carer("K1")
+    assert c.contract_start_date is None and c.contract_finish_date is None  # missing = no restriction
+    raw = {"version": 2, "clients": [], "carers": [
+        {"id": "K1", "contract_start_date": "2026-01-05", "contract_finish_date": None}]}
+    s = SettingsFile.from_dict(raw)
+    assert s.carer("K1").contract_start_date == date(2026, 1, 5) and s.carer("K1").contract_finish_date is None
+    assert SettingsFile.from_json(s.to_json()).to_dict() == s.to_dict()
+    for bad in ("soon", "2026-13-01"):
+        with pytest.raises(ServiceError) as e:
+            SettingsFile.from_dict({"version": 2, "clients": [], "carers": [{"id": "K1", "contract_start_date": bad}]})
+        assert e.value.status == 422 and bad not in e.value.message
+    with pytest.raises(ServiceError) as e:
+        SettingsFile.from_dict({"version": 2, "clients": [], "carers": [
+            {"id": "K1", "contract_start_date": "2026-02-01", "contract_finish_date": "2026-01-01"}]})
+    assert e.value.status == 422
+
+
+def test_contract_dates_reach_the_engine_and_block_a_visit(files):
+    s = SettingsFile.from_json(files["settings"])
+    s.carer("K010").contract_finish_date = date(2020, 1, 1)
+    rows, _ = parse_bookings(files["bookings"])
+    b = build(rows, fetch_api_data(), s, "new", 0, {}, None)
+    carers = {c.id: c for r in b.regions for c in r.problem.carers}
+    assert carers["K010"].contract_finish_date == date(2020, 1, 1)
+    assert carers["K001"].contract_start_date is None
