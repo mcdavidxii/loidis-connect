@@ -45,7 +45,7 @@ export function plainWarning(w: RunWarning): string {
     case "cross_region_carers":
       return some(n, "1 carer works in more than one area, so their weekly hours are shared between areas.", "{n} carers work in more than one area, so their weekly hours are shared between areas.");
     case "carer_no_team":
-      return some(n, "1 carer has no team in CareLineLive, so they were left out of the rota.", "{n} carers have no team in CareLineLive, so they were left out of the rota.");
+      return some(n, "1 carer has no team and no visits this week, so there is no area to plan them in. Give them a team.", "{n} carers have no team and no visits this week, so there is no area to plan them in. Give them a team.");
     case "hours_padded":
       return `${n ?? "Some"} working-hours block${n === 1 ? " was" : "s were"} stretched by up to 90 minutes so a carer can reach a time-critical visit at the edge of their shift.`;
     case "lock_ignored":

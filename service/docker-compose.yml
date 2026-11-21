@@ -1,0 +1,21 @@
+# Local development database: PostgreSQL 16 on 127.0.0.1 only, made-up data only.
+#   docker compose up -d db          (needs service/.env, copied from .env.example)
+#   docker compose stop db           (keeps the data)
+# The data lives in the named Docker volume loidis_pgdata (inside Docker Desktop's disk,
+# not in this repo or OneDrive). `docker compose down -v` deletes it.
+name: loidis-db
+services:
+  db:
+    image: postgres:16
+    container_name: loidis-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_USER: loidis_owner
+      POSTGRES_PASSWORD: ${LOIDIS_DB_OWNER_PASSWORD:?set LOIDIS_DB_OWNER_PASSWORD in service/.env (see .env.example)}
+      POSTGRES_DB: loidis
+    volumes:
+      - loidis_pgdata:/var/lib/postgresql/data
+volumes:
+  loidis_pgdata:

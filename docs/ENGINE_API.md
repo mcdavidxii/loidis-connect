@@ -40,7 +40,8 @@ running on made-up CareLineLive data (`ENGINE_FAKE_API=1`).
 | `client_list` | file, CSV | Optional, with `source=schedules`: the CareLineLive client CSV (`ClientReferenceCode`, `ClientName`, `ClientDefaultTeam`, `LastCompletedBooking`, `LastScheduleUpdate`, `ClientSuspended`, `SuspensionReason`). Suspended clients are left out of the draft (notice `clients_suspended`); `ClientName` gives the draft its client display names. |
 | `draft` | file, CSV | Optional, with `source=bookings`: the `allocation.csv` exported from a draft run. Each real booking is matched to a draft row, matched rows become the current rota, and the run is forced to `mode: "improve"`. Adds `draft_check` to the result (see [Final check against the real week](#final-check-against-the-real-week)). |
 | `settings` | file, JSON | Optional. The [settings file](#settings-file). |
-| `continuity` | file, xlsx | Optional. Continuity report for the 4 weeks before. |
+| `continuity` | file, xlsx | Optional. Continuity report for the 4 weeks before. Used only when `continuity_shares` is absent or matches nothing. |
+| `continuity_shares` | JSON | Optional. `{client id: {carer id: share 0-1}}`, the `continuity_shares` returned by `POST /schedules/learn`. Not valid JSON, or not that shape (shares outside 0-1) is a 422 with a plain message. Unknown client or carer ids are ignored. |
 | `mode` | `new` or `improve` | Required with `source=bookings` (forced to `improve` when `draft` is given). With `source=schedules` only `new` makes sense: `improve` is refused with `422` ("Improve my rota needs the bookings that are already in CareLineLive. A draft from client schedules can only make a new rota."); if omitted it is `new`. |
 | `change_cost_pence` | int | Improve mode: how much a change must save, in pence. The web app offers 300, 500, 1000 (default) and 2000. A carer's paid time is about 21p a minute. Ignored in `new` mode. |
 | `locks` | JSON object | Optional. `{ "<booking_id>": "<carer id>" }`. Those bookings keep that carer. Time-critical bookings (see settings) never move in either mode. |
@@ -56,8 +57,8 @@ with `status: "failed"` and the same kind of message.
 ```
 `progress` is 0 to 1. `message` is plain text with no personal data (when `status` is
 `failed` it says why). `result` is present only when `status` is `done`. Poll every 0.5
-to 2 seconds. A real run takes a few minutes (`search_seconds_per_day` times 7, with the
-planning regions searched at the same time); the mock fakes about 3 seconds.
+to 2 seconds. The planning regions search at the same time. Each region starts with
+seven daily searches and can take longer if it retries to recover scarce cover.
 
 ### `result`
 ```json
@@ -83,6 +84,7 @@ example `viewer/rota.json`). Teams are planned separately. Fields the web app re
   Hours per carer are care hours only (what the weekly maximum limits; travel is in `travel_hours`), each home carer counted once with their hours summed across regions (see Service notes).
 - `carers[]`: `id, name, area, gender, skills, contracted_minutes, max_minutes,
   scheduled_minutes, travel_minutes, miles, availability[{day,start,end}], issues[]`.
+  `expiry_checks: { dbs, training }` indicates whether each expiry date was supplied.
   Minutes are after midnight; `day` 0 is Monday. **`name` is an addition** to the engine
   report (which has IDs only) so the roster can show names.
 - `clients[]`: `id, ref, area, recent_carers[]`. **`ref` is an addition** (the client
@@ -94,6 +96,8 @@ example `viewer/rota.json`). Teams are planned separately. Fields the web app re
   (time-critical or locked by the coordinator) and `lock_reason`.
 - `routes{ <carer id>: { <day>: [ { visit_id, client_id, start, end, travel_before,
   miles_before, shared_with[] } ] } }`.
+- `handoff_issues[]`: unresolved Improve my rota checks, each with `visit_ids`, `carer_id`
+  (null for a client overlap), `day` and `reason`. Review and Export surface these for the coordinator.
 
 **`comparison`**: the same `metrics` object for the whole agency, once for the engine's
 result and once for the current rota scored with the same travel model. The web app
@@ -138,6 +142,11 @@ bookings, the coordinator **confirms** them, and they live in the settings file
 ([`client_schedules`](#settings-file)). With them a week can be drafted before CareLineLive has generated it.
 
 #### `POST /schedules/learn`
+
+The response also carries `continuity_shares` (`{client id: {carer id: share 0-1}}`: a carer's
+non-cancelled visits to the client / the client's visits that had a carer, names matched to
+settings carers as for `carer_weekdays`; IDs and numbers only). Send it back with a run.
+
 `multipart/form-data`: `bookings` (one or more optimised bookings CSVs, repeat the field; any number of weeks, a
 file may hold several weeks; each is validated as for `POST /runs` and a bad one is refused with `422` naming the
 file number), optional `client_list` (CSV as above), optional `settings` (used to find a client's id from its
@@ -154,11 +163,34 @@ to 5 min, its duration the most common (ties: longer) and its carers needed the 
   it was not added.") and not added to the schedule. `counts.irregular` is the number of irregular slots and
   `counts.one_offs` the bookings listed.
 
+When the observed date ranges overlap, a fortnightly-looking slot needs at least one shared booking date with
+each established weekly slot for the same client, weekday and booking type. Without that evidence, the shifted
+occurrences stay in `one_offs` and `observed_start_times`. A weekly slot appears in at least half the supplied
+weeks and on both week parities. This rule leaves genuine alternating schedules without a weekly baseline and
+changes to a new time after the old pattern ends to the usual repeat rules.
+
+Two weekly candidates with overlapping observation ranges for the same client, weekday and booking type
+represent competing times when they never occur together on a booking date. Prefer the candidate observed
+in more weeks, using the latest observation to break a tie. Keep the other dates and times for review in
+`one_offs` and `observed_start_times`, and flag the weekly split for review. The retained weekly slot also
+blocks a conflicting fortnightly candidate when the weekly slot qualified on the shorter window after a move.
+Two weekly slots can be retained when booked together.
+
 A slot whose usual time moved by more than 30 min inside the period (an earlier and a later slot on the same weekday
 and type that share no week) gives a `changed_in_period` flag ("<Day> <type>: the usual time moved from HH:MM to HH:MM
 during the weeks supplied – check their visits"); `counts.changed_in_period`. Only the **later** slot stays in the schedule when it appears in 2 or more weeks (the earlier one is dropped, not listed as irregular), and it is judged weekly or fortnightly on the weeks from its first appearance onwards. If the later slot is in only 1 week, the earlier slot stays as the regular visit, the single booking is listed as irregular, and the flag reads "<Day> <type>: at HH:MM instead of the usual HH:MM in the week of dd/mm – a one-off or a new time? Check their visits". The logs hold counts only.
 
 Groups with the same start, duration, type, carers needed and repeat are merged into one visit with several `days`.
+Each returned schedule can also carry `observed_start_times`, a history of booked starts grouped by weekday,
+booking type and exact start minute. Each entry has `day`, `booking_type`, `start` (`HH:MM`) and `weeks` (the
+ISO Mondays when that start occurred). This history includes one-off times and survives additional learning and
+confirmation in the settings file. Observations can include separate visits of the same type on the same day.
+The coordinator chooses the start to use in a draft by confirming or editing the visit in `visits`.
+
+`shared_carer_overlap` flags overlapping effective timetable slots for two clients when the imported bookings
+show a shared carer on at least two dates. Each affected client gets a flag with `related_client_id` so the
+review screen can identify the other visit. The flag is advisory and reflects the most recent learning run.
+The allocation engine can still resolve the overlap by moving a flexible visit or assigning another carer.
 Returns:
 ```json
 {
@@ -166,6 +198,8 @@ Returns:
   "schedules": { "<client id>": {
       "client_ref": "CL-001", "confirmed": false, "learned_from": ["2026-10-26", "2026-11-02"],
       "updated_at": "2026-11-17T10:00:00Z", "display_name": "Smith, J",
+      "observed_start_times": [ { "day": "mon", "booking_type": "Morning Visit", "start": "08:00",
+                                  "weeks": ["2026-10-26", "2026-11-02"] } ],
       "visits": [ { "id": "v1", "days": ["mon", "tue"], "start": "08:00", "duration_min": 45,
                     "booking_type": "Morning Visit", "carers_needed": 1,
                     "repeat": "weekly", "fortnight_anchor": null } ] } },
@@ -188,7 +222,8 @@ are personal data for the coordinator only; logs hold counts only.
 #### Draft run (`POST /runs` with `source=schedules`)
 Visits are generated for `week_start` from the settings file's `client_schedules`: a visit happens on its
 `days`; a fortnightly one only in weeks where `(week_start - fortnight_anchor)` is a whole number of fortnights.
-Only **confirmed** schedules are used. Generated visits have `booking_id: null` and a synthetic `id`
+Only **confirmed** schedules are used, with the start in `visits`. Observed start times are for coordinator review.
+Generated visits have `booking_id: null` and a synthetic `id`
 (`DRAFT-<client id>-<visit id>-<day>`). The result has `draft: true` and the notice `draft_from_schedules` ("Draft from
 client schedules – bookings for this week are not generated in CareLineLive yet."). Warnings: `schedule_unconfirmed`
 ("N client schedule(s) are not confirmed yet, so those clients are left out of this draft."), `schedule_missing` ("N
@@ -230,6 +265,25 @@ each line is one instruction. All exports are UTF-8 **with BOM** (Excel shows na
 signs), dates `dd/mm/yyyy`, times `HH:MM`, sent as downloads (`Content-Disposition`), and end
 with a blank `Done` column for ticking. Carer and client names are the display names of the
 result (personal data for the coordinator only).
+
+#### Export options (query parameters, 2026-11-19)
+All the CSV endpoints (`allocation.csv`, `changes.csv`, `notes.csv`, `entry-by-client.csv` and
+`entry-by-carer.csv`) accept these optional query parameters. Values are ids and day keys, never
+names. Without them the output is unchanged.
+
+| Parameter | Value | Keeps |
+|---|---|---|
+| `teams` | comma-separated team (region) names, the keys of `teams` | visits of those teams |
+| `clients` | comma-separated client ids (`teams.*.clients[].id`) | visits of those clients |
+| `carers` | comma-separated carer ids | visits where one of those carers is assigned (the current carer(s) when the visit is unallocated) |
+| `days` | comma-separated `mon`..`sun` | visits on those days |
+| `changes_only` | `1` | improve mode only: visits whose carer(s) or start time change. Ignored in New rota mode. |
+
+Filters combine with AND. Unknown values are ignored; if none of a parameter's values is known the
+parameter is ignored. `changes.csv` and `notes.csv` keep only rows for the kept visits (matched by
+booking id, so a draft's visits without a booking id are never in them). In the by-carer sheet and
+`allocation.csv` a double-up that is kept still lists all its carers. The pure filter is
+`filter_result` in `service/loidis_service/result.py`; the web mirror is `web/lib/exportOptions.ts`.
 
 ### `GET /runs/{id}/export/allocation.csv` (New rota)
 Columns, in order: `Day, Date, Carer, Start, End, New start, Client, Booking type, Booking ID,
@@ -388,10 +442,11 @@ It holds personal data. Versioned so that a later release can read old files.
 | `version` | Integer, currently `2` (2 added `client_schedules`). The service reads `1` and `2`; a version-1 file loads with no schedules, and the service writes `2`. It rejects any other version with a plain message. |
 | `agency.*` | The agency settings table in `MVP.md`. `null` for the pay, mileage and travel-time fields means "engine default" (and raises the `agency_defaults` warning). `change_cost_pence` is overridden by the `change_cost_pence` form field of `POST /runs`. |
 | `agency.team_regions` | **Added by the service.** `{ region: [CareLineLive teams] }`. Teams in the same region are planned together and each region is one entry in `result.teams` (region names are shown to the coordinator). Optional; the default is the mapping shown: **Leeds**, and **Weymouth** which includes the Dorchester team (the agency has three teams: Leeds, Weymouth and Dorchester). The old shape `{ team: region }` is still read, and a region called "Dorset" is read as "Weymouth", with no warning. A client's team comes from the `Team` column of the bookings; a carer's regions come from `carers[].teams` (else CareLineLive); a carer with no team in either is not planned (see Service notes). |
-| `client_schedules` | **Added by the service.** `{ client id: { client_ref, confirmed, learned_from[week starts], updated_at, visits[] } }` (see [Client schedules](#client-schedules)). A visit is `{ id, days[mon..sun], start "HH:MM", duration_min, booking_type, carers_needed, repeat "weekly" or "fortnightly", fortnight_anchor }`. `fortnight_anchor` is a Monday, required when fortnightly: the visit happens in weeks where `(week_start - anchor)` is a whole number of fortnights. Only `confirmed: true` entries are planned. Optional; a missing map is empty. A bad entry (day, time, duration, repeat, a non-Monday anchor) is refused with a count, never the value. It is top-level, so the web app must keep it when it reads and writes the file. |
+| `client_schedules` | **Added by the service.** `{ client id: { client_ref, confirmed, learned_from[week starts], updated_at, visits[], observed_start_times[] } }` (see [Client schedules](#client-schedules)). A visit is `{ id, days[mon..sun], start "HH:MM", duration_min, booking_type, carers_needed, repeat "weekly" or "fortnightly", fortnight_anchor }`. `fortnight_anchor` is a Monday, required when fortnightly: the visit happens in weeks where `(week_start - anchor)` is a whole number of fortnights. Only `confirmed: true` entries are planned. `observed_start_times` is optional and defaults to an empty history in older files. A missing map is empty. Invalid schedule entries are refused with a count. The web app preserves this map when reading and writing settings. |
 | `carers[].working_hours` | Keys `mon`..`sun`; each a list of blocks with `HH:MM` `start` and `end`. An `end` earlier than or equal to `start` means the block ends the next day (a night). **A carer with no blocks at all is available any time** (see `available_any_time`); a carer with some blocks is only available in them (a missing day or empty list on such a carer means not working that day). |
 | `carers[].available_any_time` | **Added by the service.** Boolean, default `true` (also when the key is missing, and for carers new to the file). With no working-hours blocks: `true` = available 00:00 to 24:00 every day they are not on leave, and the engine chooses their hours; `false` = not planned. Explicit blocks always win. |
-| `carers[].weekly_max_hours` | Number or `null` (rule not checked, warning raised). |
+| `carers[].weekly_max_hours` | Number or `null`. `null` uses the agency default of **60 h** (`DEFAULT_WEEKLY_MAX_HOURS`), with a warning saying so. |
+| `carers[].max_days_week` | **Added by the service.** Whole number 1 to 7 or `null`/missing. `null` uses the default of **5 days** (`DEFAULT_MAX_DAYS_WEEK`). A day counts once the carer has any visit that day. The first pass plans in day order. The engine can retry with days or minutes reserved for a later visit with scarce cover, provided it covers more visits and preserves existing coverage. |
 | `carers[].dbs_expiry`, `training_expiry` | `YYYY-MM-DD` or `null`. `null` means that rule is not checked, with a warning. A date before the visit means the carer is not planned for it. |
 | `carers[].contract_start_date`, `contract_finish_date` | **Added by the service.** `YYYY-MM-DD` or `null`/missing (no limit; old files load unchanged). Both inclusive. The carer is never given a visit outside them; the unfilled reason is "contract not active". A bad date or a finish before the start is refused with `422` (counts only). Named to match CareLineLive's `/carers/{carer}/contracts` (`start_date`, `finish_date`), which will fill them later. |
 | `carers[].active` | `false` for carers who are employed but not on the rota. |
@@ -435,18 +490,27 @@ the web app already sends or reads.
   drops unknown top-level keys.
 - **Unmatched carer names stop a run** (status `failed`, message with the count). The
   web app is expected to have confirmed them via `POST /sync` first.
-- **Missing DBS or training dates and weekly maximum are not filled in.** The engine
+- **Missing DBS or training dates are not filled in.** The engine
   needs a date, so the service gives it `date.max` (no expiry, rule unchecked), never a
   real-looking date, and raises the warning; the carer's `issues` say "rule not checked".
+  A missing weekly maximum or days a week uses the defaults (60 h, 5 days), and the
+  carer's `issues` say the default is used.
 - **Time-critical visits at the edge of a shift.** A visit with window 0 cannot move, so
   the carer must be able to travel there first; the service stretches a working-hours
   block by the carer's travel time (at most 90 minutes) where a time-critical visit would
   otherwise not fit, and raises `hours_padded` (the trial padded locked visits the same way).
 - **Locks on double-ups** keep the named carer plus the other carers currently on the
   visit; if the others are not known the lock is ignored with `lock_ignored`.
-- **Familiar carers (continuity).** From the uploaded Continuity report (a carer with at
-  least 20% of a client's visits); without one, the carers on the current rota, with a
-  `no_continuity` warning.
+- **Familiar carers (continuity).** In order: the bookings-history shares (`continuity_shares`),
+  else the uploaded Continuity report, else the carers on the current rota (with a
+  `no_continuity` warning). With history, `recent_carers` is the carers with at least 20% of
+  a client's visits and the engine also gets `Client.familiarity` (carer id to share): the
+  continuity penalty for a carer is `penalty * (1 - min(1, share / full))` with `full` = the smaller of
+  0.5 and the client's top share, so the client's most regular carer (or anyone with half or more of
+  the visits) costs nothing extra and a stranger pays it all. On the real history only 11 of 65 clients
+  have one carer with half their visits, hence the top-share rule. A `notices[]` entry
+  `continuity_from_history` says the history was used (clients counted). Without shares the
+  engine keeps the yes/no rule.
 - **Result privacy.** `carers[].name` is a carer's display name from the settings file
   (else CareLineLive); no client names, home coordinates or addresses are in the result.
   `unfilled_detail` shows carer display names and client reference codes.
@@ -484,28 +548,29 @@ the web app already sends or reads.
   means change the time to `new_start` (`kind: "time_with_change"`). A same-carer start
   shift beyond the tolerance on an untouched day is a `time_notes` entry with
   `kind: "time_note"` (check the gap); a shift within the tolerance is a `time_notes`
-  entry with `kind: "time_within_tolerance"` (no change needed). The `changes.csv` export
-  lists both kinds in its `kind` column. The web type for `TimeNote.kind` needs to accept
-  both values.
+  entry with `kind: "time_within_tolerance"` when the booked start still works. If keeping booked starts
+  would break availability, travel, client visit order or overnight rest, the required start moves
+  are included in `changes` even within tolerance. Report visits identify them with `route_time_required`
+  and `required_time_reasons`. Any unresolved checks go into the team's `handoff_issues`.
 
 ### Service notes: why fewer bookings are filled than in the current rota
 
 - Each unfilled visit has `unfilled_cause` (null when filled): `rules` (too few carers are
   allowed to do it: skills, gender, do-not-send, bar, leave, expired DBS or training),
-  `hours` (enough are allowed but too few work at that time), `weekly_max`, or
+  `hours` (enough are allowed but too few work at that time), `weekly_max`, `days` (the carers who could do it have already worked their maximum days this week), or
   `travel_or_booked` (enough work then, but they are busy or too far away). `unfilled_reason`
   says it in plain words.
 - New top-level `fill_check`: `unfilled`, `because_rules`, `because_hours`,
-  `because_weekly_max`, `because_travel_or_booked` (these four add up to `unfilled`),
+  `because_weekly_max`, `because_days`, `because_travel_or_booked` (these five add up to `unfilled`),
   `unfilled_but_filled_in_current_rota`, `current_rota_fully_staffed` and
   `current_rota_feasible` (how many of those the engine's rules could keep: every carer
   passes the rules, is working then, and can reach the visit after their previous visit
   under the travel model). The `unallocated` warning spells out the same counts, and
   `current_rota_not_feasible` is raised when the current rota fills visits the engine
   cannot keep. Show these next to the fill figures so a drop in fills is explained.
-- `agency.search_seconds_per_day` is the engine's search time for each of the 7 days, per
-  region (the service uses the value in the settings file, 30 if absent). A run takes about
-  that times 7 plus about 10 seconds; regions are searched at the same time. On the made-up
+- `agency.search_seconds_per_day` is the first-pass search time for each of the 7 days, per
+  region. An optional second pass uses about half the daily budget to check whether reserving
+  weekly capacity improves coverage. Regions are searched at the same time. On the made-up
   week, 2, 5, 12 and 30 seconds a day gave the same fill (47, 46, 46, 46 unfilled) and, at
   5 and 30, identical travel (55.7 hours), but 30 took 301 s and 5 took 48 s. Suggested UI
   default: 5 to 10 seconds a day; offer 30 as "slower, may be slightly better" for the real
@@ -534,7 +599,7 @@ the web app already sends or reads.
 
 - **Search time default.** `agency.search_seconds_per_day` defaults to 10 when the settings file lacks it
   (Quick); the UI offers 10 (Quick) and 30 (Thorough). Any value from 1 to 120 is accepted; outside that
-  range the settings file is refused with a 422. A run takes about 7 times this plus under 10 seconds.
+  range the settings file is refused with a 422.
 
 ### Service notes: display names, travel modes, current routes
 
@@ -607,7 +672,12 @@ penalty, feasible or pence per minute (a test checks the result and the CSVs). T
   fallback, are never routed, and are listed in `carer_no_location`.
 
 ### Service notes: areas, carers without a team, client schedules (2026-11-17)
-- **Carers with no team are not eligible.** A carer with no team in CareLineLive and none in the settings file is
+- **Superseded 2026-11-19:** the Active in planning tick decides who is planned. A carer with no team is placed in
+  the region of their visits in the current rota, and is only left out (warning `carer_no_team`: "N carers have no
+  team and no visits this week, so there is no region to plan them in.") when there are none. Carers' teams are now
+  read from CareLineLive with `include=person,teams` (the API returns no teams without it, so before this fix every
+  carer looked team-less to the service). New carers from a sync take CareLineLive's own active flag.
+- *(Before 2026-11-19)* **Carers with no team are not eligible.** A carer with no team in CareLineLive and none in the settings file is
   left out of planning entirely (not in any region, no hours, no visits), with the warning `carer_no_team`: "N carers
   have no team in CareLineLive, so they were left out of the rota." (singular: "1 carer has no team ..."), then the
   count of their current bookings and their carer ids. Visits they are on in the current rota are **not kept with

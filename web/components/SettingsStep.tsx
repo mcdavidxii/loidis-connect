@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { hasAnyHours, isAnyTime, settingsToJson, settingsWarnings } from "@/lib/settings";
+import { DEFAULT_MAX_DAYS_WEEK, DEFAULT_WEEKLY_MAX_HOURS, hasAnyHours, isAnyTime, settingsToJson, settingsWarnings } from "@/lib/settings";
 import { DAYS, DAY_LABELS, type DayKey, type HoursBlock, type SettingsCarer, type SettingsClient } from "@/lib/types";
 import { areaLabel } from "@/lib/areas";
+import { WORKING_DAYS_TEMPLATE, applyWorkingDays, matchWorkingDays, parseWorkingDaysCsv, suggestWorkingDays, type WorkingDaysMatch } from "@/lib/workingDays";
 import { useApp } from "./AppProvider";
 import { IconAdd, IconDelete, IconDownload, IconUpload, IconWarning } from "./icons";
 import { Badge, Button, Notice, PageHeader, ScrollBox, inputCls, tableCls, tdCls, thCls } from "./ui";
@@ -173,17 +174,200 @@ function HoursEditor({ carer, onChange }: { carer: SettingsCarer; onChange: (h: 
   );
 }
 
+// Load carers' working days from a CSV once, then keep them in the settings file. Nothing changes until Apply.
+function WorkingDaysImport() {
+  const { settings, setSettings } = useApp();
+  const input = useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ matches: WorkingDaysMatch[]; invalid: { line: number; reason: string }[] } | null>(null);
+  const [useClose, setUseClose] = useState<Set<number>>(new Set());
+  const [applied, setApplied] = useState<number | null>(null);
+
+  async function onFile(f: File | undefined) {
+    if (!f) return;
+    const parsed = parseWorkingDaysCsv(await f.text());
+    setFileName(f.name);
+    setApplied(null);
+    setUseClose(new Set());
+    setPreview({ matches: matchWorkingDays(parsed.rows, settings.carers), invalid: parsed.invalid });
+    if (input.current) input.current.value = "";
+  }
+  function downloadTemplate() {
+    const url = URL.createObjectURL(new Blob([WORKING_DAYS_TEMPLATE], { type: "text/csv" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "working-days-template.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+  const usable = (preview?.matches ?? []).filter((m) => m.carer && (m.kind !== "close" || useClose.has(m.row.line)));
+  function apply() {
+    const byId = new Map(usable.map((m) => [m.carer!.id, m.row]));
+    setSettings((st) => ({ ...st, carers: st.carers.map((c) => (byId.has(c.id) ? applyWorkingDays(c, byId.get(c.id)!) : c)) }));
+    setApplied(byId.size);
+    setPreview(null);
+  }
+  const days = (m: WorkingDaysMatch) => m.row.days.map((d) => DAY_LABELS[d].slice(0, 3)).join(" ");
+  const label: Record<string, string> = { exact: "Matched", first_name: "Matched by first name", close: "Close spelling: use it?" };
+
+  return (
+    <div className="mb-4 rounded-xl border border-line p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold">Working days</span>
+        <span className="text-xs text-muted">Load which days each carer works from a CSV, once; then keep them in the settings file.</span>
+        <input ref={input} type="file" accept=".csv,text/csv" className="sr-only" id="working-days-file" onChange={(e) => void onFile(e.target.files?.[0])} />
+        <Button onClick={() => input.current?.click()}><IconUpload aria-hidden className="h-4 w-4 text-muted" />Import working days (CSV)</Button>
+        <Button variant="ghost" onClick={downloadTemplate}><IconDownload aria-hidden className="h-4 w-4 text-muted" />Download template</Button>
+      </div>
+      {applied != null && (
+        <p className="mt-2 text-ok" aria-live="polite">Working days set for {applied} carer{applied === 1 ? "" : "s"}. Download the settings file to keep them for next time.</p>
+      )}
+      {preview && (
+        <div className="mt-3">
+          <p className="mb-2 text-xs text-muted">{fileName}: nothing changes until you apply.</p>
+          <ul className="space-y-1">
+            {preview.matches.map((m) => (
+              <li key={m.row.line} className={m.carer ? "" : "text-warn"}>
+                {m.kind === "close" ? (
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={useClose.has(m.row.line)} onChange={() => setUseClose((s) => { const n = new Set(s); if (n.has(m.row.line)) n.delete(m.row.line); else n.add(m.row.line); return n; })} />
+                    <span>&ldquo;{m.row.carer}&rdquo; → <span className="font-semibold">{m.carer!.name}</span>? {label.close} · {days(m)}</span>
+                  </label>
+                ) : m.carer ? (
+                  <span>&ldquo;{m.row.carer}&rdquo; → <span className="font-semibold">{m.carer.name}</span> · {label[m.kind]} · {days(m)}{m.row.start ? ` · ${m.row.start}–${m.row.end}` : " · any time those days"}{m.row.maxHours != null ? ` · max ${m.row.maxHours} h` : ""}{m.row.maxDays != null ? ` · max ${m.row.maxDays} days` : ""}</span>
+                ) : (
+                  <span>&ldquo;{m.row.carer}&rdquo; (row {m.row.line}): {m.kind === "ambiguous" ? "more than one carer could match – use the full name" : "no carer with this name"}</span>
+                )}
+              </li>
+            ))}
+            {preview.invalid.map((x) => (
+              <li key={`bad-${x.line}`} className="text-bad">Row {x.line}: {x.reason}</li>
+            ))}
+          </ul>
+          <div className="mt-3 flex gap-2">
+            <Button variant="primary" disabled={usable.length === 0} onClick={apply}>Apply to {usable.length} carer{usable.length === 1 ? "" : "s"}</Button>
+            <Button onClick={() => setPreview(null)}>Cancel</Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Suggest each carer's working days from the bookings history learned on the Schedules screen.
+// Nothing changes until Apply; carers who already have days are unticked so imported days are kept.
+function SuggestWorkingDays() {
+  const { settings, setSettings, learned } = useApp();
+  const [open, setOpen] = useState(false);
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [flexibleTicked, setFlexibleTicked] = useState<Set<string>>(new Set());
+  const [applied, setApplied] = useState<number | null>(null);
+
+  const entries = useMemo(() => new Map((learned?.carer_weekdays ?? []).map((e) => [e.carer_id, e])), [learned]);
+  const rows = settings.carers.map((c) => {
+    const e = entries.get(c.id);
+    return { c, e, s: e ? suggestWorkingDays(e, c.max_days_week ?? DEFAULT_MAX_DAYS_WEEK) : null };
+  });
+  const usable = rows.filter((r) => r.s && r.s.days.length > 0);
+  const flexible = rows.filter((r) => r.c.active && !hasAnyHours(r.c) && !r.s?.days.length);
+  const flexibleOptIns = flexible.filter((r) => !isAnyTime(r.c) && flexibleTicked.has(r.c.id));
+
+  function show() {
+    setApplied(null);
+    setTicked(new Set(usable.filter((r) => isAnyTime(r.c)).map((r) => r.c.id)));
+    setFlexibleTicked(new Set());
+    setOpen(true);
+  }
+  const chosen = usable.filter((r) => ticked.has(r.c.id));
+  const chosenCount = chosen.length + flexibleOptIns.length;
+  function apply() {
+    const byId = new Map(chosen.map((r) => [r.c.id, r.s!.days]));
+    const flexibleIds = new Set(flexibleOptIns.map((r) => r.c.id));
+    setSettings((st) => ({
+      ...st,
+      carers: st.carers.map((c) => byId.has(c.id)
+        ? applyWorkingDays(c, { line: 0, carer: c.name, days: byId.get(c.id)!, start: null, end: null, maxHours: null, maxDays: null })
+        : flexibleIds.has(c.id) && c.active && !hasAnyHours(c) && !isAnyTime(c)
+          ? { ...c, available_any_time: true }
+          : c),
+    }));
+    setApplied(chosenCount);
+    setOpen(false);
+  }
+  const toggle = (id: string) => setTicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const unmatched = learned?.carer_weekdays_unmatched ?? 0;
+
+  return (
+    <div className="mb-4 rounded-xl border border-line p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold">Suggest working days</span>
+        <span className="text-xs text-muted">Fill the days each carer usually works from the past bookings; you choose which to apply.</span>
+        <Button onClick={show}>Suggest from bookings</Button>
+      </div>
+      {applied != null && (
+        <p className="mt-2 text-ok" aria-live="polite">Availability updated for {applied} carer{applied === 1 ? "" : "s"}. Download the settings file to keep the changes for next time.</p>
+      )}
+      {open && !learned?.carer_weekdays && (
+        <p className="mt-2 text-warn" aria-live="polite">Learn schedules from past bookings on the Schedules screen for fixed working-day suggestions. Flexible availability can be reviewed below.</p>
+      )}
+      {open && (
+        <div className="mt-3">
+          <p className="mb-2 text-xs text-muted">Nothing changes until you apply. Carers who already have working days are not ticked, so their days are kept unless you tick them. Enabling flexible availability requires an individual tick.</p>
+          {unmatched > 0 && <p className="mb-2 text-warn">{unmatched} name{unmatched === 1 ? "" : "s"} in the bookings did not match a carer in Settings.</p>}
+          <ul className="space-y-1">
+            {(learned?.carer_weekdays ? rows : flexible).map(({ c, e, s }) => (
+              <li key={c.id} className={e ? "" : "text-muted"}>
+                {e && s && s.days.length > 0 ? (
+                  <label className="flex flex-wrap items-center gap-2">
+                    <input type="checkbox" checked={ticked.has(c.id)} onChange={() => toggle(c.id)} />
+                    <span className="font-semibold">{c.name}</span>
+                    <span>{s.days.map((d) => DAY_LABELS[d].slice(0, 3)).join(" ")}</span>
+                    <span className="text-muted">worked {e.weeks_worked} of {e.weeks_supplied} weeks, about {Math.round(e.avg_hours_per_week_worked)} h a week · {s.reason}{hasAnyHours(c) ? " · already has working days" : ""}</span>
+                  </label>
+                ) : c.active && !hasAnyHours(c) ? (
+                  isAnyTime(c) ? (
+                    <span><span className="font-semibold">{c.name}</span>: Flexible · Rota can choose up to {c.max_days_week ?? DEFAULT_MAX_DAYS_WEEK} days a week</span>
+                  ) : (
+                    <label className="flex flex-wrap items-center gap-2">
+                      <input type="checkbox" checked={flexibleTicked.has(c.id)} onChange={(event) => setFlexibleTicked((previous) => {
+                        const next = new Set(previous);
+                        if (event.target.checked) next.add(c.id); else next.delete(c.id);
+                        return next;
+                      })} />
+                      <span className="font-semibold">{c.name}</span>
+                      <span>Currently unavailable. Enable flexible availability: rota can choose up to {c.max_days_week ?? DEFAULT_MAX_DAYS_WEEK} days a week.</span>
+                    </label>
+                  )
+                ) : (
+                  <span><span className="font-semibold">{c.name}</span>: {e ? `${s?.reason ?? "no clear days"} – not changed` : "no visits in the bookings supplied – not changed"}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 flex gap-2">
+            <Button variant="primary" disabled={chosenCount === 0} onClick={apply}>Apply to {chosenCount} carer{chosenCount === 1 ? "" : "s"}</Button>
+            {usable.length > 0 && <Button onClick={() => setTicked(new Set(usable.map((r) => r.c.id)))}>Tick all fixed-day suggestions</Button>}
+            <Button onClick={() => setOpen(false)}>Cancel</Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CarersTab() {
   const { settings, setSettings } = useApp();
   const [sel, setSel] = useState<string | null>(settings.carers[0]?.id ?? null);
   const carer = settings.carers.find((c) => c.id === sel) ?? settings.carers[0];
   const patch = (p: Partial<SettingsCarer>) =>
     setSettings((s) => ({ ...s, carers: s.carers.map((c) => (c.id === carer?.id ? { ...c, ...p } : c)) }));
-  const incomplete = (c: SettingsCarer) => c.active && (!c.dbs_expiry || !c.training_expiry || c.weekly_max_hours == null);
+  const incomplete = (c: SettingsCarer) => c.active && (!c.dbs_expiry || !c.training_expiry);
 
   if (!carer) return <Notice title="No carers yet">Upload a settings file or sync from CareLineLive on the Upload screen.</Notice>;
   return (
     <div>
+      <WorkingDaysImport />
+      <SuggestWorkingDays />
       <ScrollBox count={settings.carers.length} label="Carers"><table className={tableCls}>
         <caption className="sr-only">Carers. Choose a row to edit.</caption>
         <thead>
@@ -192,6 +376,7 @@ function CarersTab() {
             <th scope="col" className={thCls}>Team</th>
             <th scope="col" className={thCls}>Hours</th>
             <th scope="col" className={thCls}>Max hours</th>
+            <th scope="col" className={thCls}>Max days</th>
             <th scope="col" className={thCls}>DBS expiry</th>
             <th scope="col" className={thCls}>Training expiry</th>
             <th scope="col" className={thCls}>Status</th>
@@ -212,7 +397,8 @@ function CarersTab() {
               </th>
               <td className={tdCls}>{c.teams.map(areaLabel).join(", ")}</td>
               <td className={tdCls}>{isAnyTime(c) ? "Any time" : `${DAYS.filter((d) => (c.working_hours[d]?.length ?? 0) > 0).length} days`}</td>
-              <td className={tdCls}>{c.weekly_max_hours ?? "-"}</td>
+              <td className={tdCls}>{c.weekly_max_hours ?? <span className="text-muted">{DEFAULT_WEEKLY_MAX_HOURS} (default)</span>}</td>
+              <td className={tdCls}>{c.max_days_week ?? <span className="text-muted">{DEFAULT_MAX_DAYS_WEEK} (default)</span>}</td>
               <td className={tdCls}>{c.dbs_expiry ?? "-"}</td>
               <td className={tdCls}>{c.training_expiry ?? "-"}</td>
               <td className={tdCls}>
@@ -234,14 +420,26 @@ function CarersTab() {
       <div className="mt-6 border-t border-line pt-5"><h2 className="mb-3 text-base">{carer.name}</h2>
         <div className="space-y-5">
           <div className="grid gap-4 sm:grid-cols-4">
-            <Field label="Weekly maximum hours" hint="Empty: not checked.">
+            <Field label="Weekly maximum hours" hint={`Empty: the default, ${DEFAULT_WEEKLY_MAX_HOURS} h.`}>
               <input
                 type="number"
                 min={0}
                 max={80}
+                placeholder={`${DEFAULT_WEEKLY_MAX_HOURS}`}
                 className={`${inputCls} w-24`}
                 value={carer.weekly_max_hours ?? ""}
                 onChange={(e) => patch({ weekly_max_hours: e.target.value === "" ? null : Number(e.target.value) })}
+              />
+            </Field>
+            <Field label="Maximum days a week" hint={`Empty: the default, ${DEFAULT_MAX_DAYS_WEEK} days.`}>
+              <input
+                type="number"
+                min={1}
+                max={7}
+                placeholder={`${DEFAULT_MAX_DAYS_WEEK}`}
+                className={`${inputCls} w-24`}
+                value={carer.max_days_week ?? ""}
+                onChange={(e) => patch({ max_days_week: e.target.value === "" ? null : Math.min(7, Math.max(1, Math.round(Number(e.target.value)))) })}
               />
             </Field>
             <Field label="DBS expiry">

@@ -79,6 +79,67 @@ const REQUIRED = [
 
 const norm = (h: string) => h.toLowerCase().replace(/[^a-z0-9]/g, "");
 
+export interface ClientNameEvidence { id: string; ref: string; name: string }
+
+// Session-only display labels: never add these to saved settings or diagnostics.
+export function clientNamesFromCsv(text: string): ClientNameEvidence[] {
+  const rows = parseCsv(text);
+  const header = (rows[0] ?? []).map(norm);
+  const cell = (row: string[], column: string) => (row[header.indexOf(column)] ?? "").trim();
+  const titles = new Set(["mr", "mrs", "miss", "ms", "dr", "mx", "master", "sir", "lady", "rev", "prof"]);
+  const withoutTitles = (words: string[]) => words.filter((word) => !titles.has(word.replace(/^\.+|\.+$/g, "").toLowerCase()));
+  return rows.slice(1).flatMap((row) => {
+    const full = cell(row, "clientname").replace(/\s+/g, " ");
+    const id = cell(row, "clientid");
+    const ref = cell(row, "clientreferencecode");
+    if (!full || (!id && !ref) || full.toLowerCase() === ref.toLowerCase()) return [];
+    const comma = full.indexOf(",");
+    const parts = full.split(" ");
+    const surname = comma >= 0 ? full.slice(0, comma) : parts.pop()!;
+    const given = withoutTitles(comma >= 0 ? full.slice(comma + 1).trim().split(" ") : parts).filter(Boolean);
+    const last = withoutTitles(surname.split(" ")).join(" ") || surname;
+    return [{ id, ref, name: given.length ? `${last}, ${given[0][0].toUpperCase()}` : last }];
+  });
+}
+
+export function resolveClientNames(evidence: ClientNameEvidence[], clients: { id: string; ref?: string | null }[]): Map<string, string> {
+  const refKey = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
+  const unique = (values: string[]) => {
+    const names = new Map(values.map((name) => [name.toLowerCase(), name]));
+    return names.size === 1 ? [...names.values()][0] : undefined;
+  };
+  const idsByRef = new Map<string, Set<string>>();
+  const evidenceById = new Map<string, ClientNameEvidence[]>();
+  const evidenceByRef = new Map<string, ClientNameEvidence[]>();
+  evidence.forEach((entry) => {
+    if (entry.id) {
+      const list = evidenceById.get(entry.id) ?? [];
+      list.push(entry);
+      evidenceById.set(entry.id, list);
+    }
+    const key = refKey(entry.ref);
+    if (key) {
+      const list = evidenceByRef.get(key) ?? [];
+      list.push(entry);
+      evidenceByRef.set(key, list);
+    }
+  });
+  clients.forEach((c) => {
+    const key = refKey(c.ref);
+    if (key) idsByRef.set(key, new Set([...(idsByRef.get(key) ?? []), c.id]));
+  });
+  const names = new Map<string, string>();
+  clients.forEach((c) => {
+    const byId = evidenceById.get(c.id) ?? [];
+    const refEvidence = evidenceByRef.get(refKey(c.ref)) ?? [];
+    const byRef = idsByRef.get(refKey(c.ref))?.size === 1 && refEvidence.every((e) => !e.id || e.id === c.id)
+      ? refEvidence : [];
+    const name = unique((byId.length ? byId : byRef).map((e) => e.name));
+    if (name) names.set(c.id, name);
+  });
+  return names;
+}
+
 function parseDate(s: string): Date | null {
   const t = s.trim();
   const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(t) ?? null;

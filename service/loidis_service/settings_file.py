@@ -15,6 +15,10 @@ from .config import DEFAULT_TEAM_REGIONS, REGION_ALIASES
 from .errors import ServiceError
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+# Used for a carer whose own limits are not set (the coordinator's agency defaults, 2026-11-19;
+# 60 h is above the Working Time Regulations' 48 h average unless the carer has opted out: to confirm).
+DEFAULT_WEEKLY_MAX_HOURS = 60
+DEFAULT_MAX_DAYS_WEEK = 5
 
 DEFAULT_AGENCY = {
     "move_window_minutes": 30,
@@ -75,7 +79,8 @@ class CarerSettings:
     name: str = ""
     teams: list[str] = field(default_factory=list)
     working_hours: dict[str, list[dict]] = field(default_factory=dict)
-    weekly_max_hours: float | None = None
+    weekly_max_hours: float | None = None  # None: DEFAULT_WEEKLY_MAX_HOURS
+    max_days_week: int | None = None  # None: DEFAULT_MAX_DAYS_WEEK
     skills: list[str] = field(default_factory=list)
     dbs_expiry: date | None = None
     training_expiry: date | None = None
@@ -145,11 +150,14 @@ class ClientSchedule:
     learned_from: list[str] = field(default_factory=list)  # week starts (Mondays) the schedule was learned from
     updated_at: str | None = None
     visits: list[ScheduleVisit] = field(default_factory=list)
+    # Exact observed starts and their weeks; draft generation uses visits exclusively.
+    observed_start_times: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
             "client_ref": self.client_ref, "confirmed": self.confirmed, "learned_from": list(self.learned_from),
             "updated_at": self.updated_at, "visits": [v.to_dict() for v in self.visits],
+            "observed_start_times": [dict(h, weeks=list(h["weeks"])) for h in self.observed_start_times],
         }
 
 
@@ -166,6 +174,27 @@ def parse_client_schedules(raw: object) -> dict[str, ClientSchedule]:
             bad += 1
             continue
         visits: list[ScheduleVisit] = []
+        history: list[dict] = []
+        raw_history = e.get("observed_start_times", [])
+        if not isinstance(raw_history, list):
+            bad += 1
+            raw_history = []
+        for h in raw_history:
+            try:
+                if not isinstance(h, dict) or h["day"] not in DAYS:
+                    raise ValueError
+                start = h["start"]
+                if not isinstance(start, str) or not re.fullmatch(r"\d{2}:\d{2}", start) or hhmm_to_min(start) >= 1440:
+                    raise ValueError
+                if not isinstance(h["booking_type"], str) or not isinstance(h["weeks"], list) or not h["weeks"]:
+                    raise ValueError
+                weeks = [date.fromisoformat(w) for w in h["weeks"]]
+                if any(w.weekday() != 0 or w.isoformat() != raw for w, raw in zip(weeks, h["weeks"])):
+                    raise ValueError
+                history.append({"day": h["day"], "booking_type": h["booking_type"], "start": start,
+                                "weeks": sorted({w.isoformat() for w in weeks})})
+            except (KeyError, TypeError, ValueError):
+                bad += 1
         for i, v in enumerate(e.get("visits") or []):
             try:
                 days = [str(d).lower() for d in v["days"]]
@@ -197,11 +226,12 @@ def parse_client_schedules(raw: object) -> dict[str, ClientSchedule]:
         out[str(cid)] = ClientSchedule(
             client_ref=str(e.get("client_ref") or ""), confirmed=e.get("confirmed") is True,
             learned_from=[str(x) for x in e.get("learned_from") or []],
-            updated_at=e.get("updated_at") if isinstance(e.get("updated_at"), str) else None, visits=visits)
+            updated_at=e.get("updated_at") if isinstance(e.get("updated_at"), str) else None, visits=visits,
+            observed_start_times=history)
     if bad:
         raise ServiceError(
             f"{bad} client schedule(s) or visit(s) in the settings file are not valid (days, start, "
-            "duration_min, carers_needed, repeat or a Monday fortnight_anchor).", 422)
+            "duration_min, carers_needed, repeat, a Monday fortnight_anchor or observed_start_times).", 422)
     return out
 
 
@@ -235,7 +265,7 @@ class SettingsFile:
         def carer(c: CarerSettings) -> dict:
             return {
                 "id": c.id, "name": c.name, "teams": c.teams, "working_hours": c.working_hours,
-                "weekly_max_hours": c.weekly_max_hours, "skills": c.skills,
+                "weekly_max_hours": c.weekly_max_hours, "max_days_week": c.max_days_week, "skills": c.skills,
                 "dbs_expiry": c.dbs_expiry.isoformat() if c.dbs_expiry else None,
                 "training_expiry": c.training_expiry.isoformat() if c.training_expiry else None,
                 "contract_start_date": c.contract_start_date.isoformat() if c.contract_start_date else None,
@@ -334,11 +364,14 @@ class SettingsFile:
                     and contract["contract_finish_date"] < contract["contract_start_date"]):
                 bad_contract_order += 1
             wmax = c.get("weekly_max_hours")
+            dmax = c.get("max_days_week")
             carers.append(
                 CarerSettings(
                     id=str(c["id"]), name=str(c.get("name") or ""), teams=list(c.get("teams") or []),
                     working_hours=wh,
                     weekly_max_hours=float(wmax) if isinstance(wmax, (int, float)) and wmax > 0 else None,
+                    max_days_week=int(dmax) if isinstance(dmax, (int, float)) and not isinstance(dmax, bool)
+                    and 1 <= dmax <= 7 and int(dmax) == dmax else None,
                     skills=list(c.get("skills") or []),
                     dbs_expiry=dates["dbs_expiry"], training_expiry=dates["training_expiry"],
                     contract_start_date=contract["contract_start_date"],
@@ -421,8 +454,8 @@ def settings_warnings(s: SettingsFile, week_start: date) -> list[dict]:
     no_max = [c for c in active if c.weekly_max_hours is None]
     if no_max:
         add("no_weekly_max",
-            f"Weekly maximum hours is missing for {len(no_max)} carer(s), so it is not checked "
-            f"for them: {', '.join(c.id for c in no_max)}.")
+            f"Weekly maximum hours is not set for {len(no_max)} carer(s), so the default of "
+            f"{DEFAULT_WEEKLY_MAX_HOURS} h is used for them: {', '.join(c.id for c in no_max)}.")
     a = s.agency
     if a.get("pay_pence_per_hour") is None or a.get("mileage_pence_per_mile") is None or a.get("travel_time_paid") is None:
         add("agency_defaults",

@@ -29,6 +29,9 @@ class Client:
     do_not_send: list[str] = field(default_factory=list)  # never booked; may be suggested
     safeguarding_bar: list[str] = field(default_factory=list)  # never booked or suggested
     recent_carers: list[str] = field(default_factory=list)
+    # carer id -> share (0..1) of this client's visits the carer did in the bookings history.
+    # When non-empty it replaces the yes/no recent_carers rule in the continuity penalty.
+    familiarity: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -57,6 +60,9 @@ class Carer:
     # limit. The carer may only be given visits on dates from the start to the finish, inclusive.
     contract_start_date: date | None = None
     contract_finish_date: date | None = None
+    # most days a week the carer may be given visits (a day counts once they have any visit);
+    # 7 = no limit. The service sets the agency default.
+    max_days_week: int = 7
 
     def contract_active_on(self, when: date) -> bool:
         return (self.contract_start_date is None or self.contract_start_date <= when) and (

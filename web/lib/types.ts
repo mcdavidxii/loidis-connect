@@ -27,7 +27,8 @@ export interface SettingsCarer {
   // true (default for new carers): available 00:00-24:00 and the engine chooses their hours.
   // A carer with no blocks is treated the same way.
   available_any_time?: boolean;
-  weekly_max_hours: number | null;
+  weekly_max_hours: number | null; // null: DEFAULT_WEEKLY_MAX_HOURS
+  max_days_week?: number | null; // null: DEFAULT_MAX_DAYS_WEEK
   skills: string[];
   dbs_expiry: string | null; // YYYY-MM-DD
   training_expiry: string | null;
@@ -83,12 +84,20 @@ export interface ScheduleVisit {
   fortnight_anchor: string | null; // a Monday (YYYY-MM-DD) of a week the visit happens, for "fortnightly"
 }
 
+export interface ObservedStartTime {
+  day: DayKey;
+  booking_type: string;
+  start: string; // Exact "HH:MM" observed in bookings, not a selected draft time.
+  weeks: string[]; // ISO Mondays
+}
+
 export interface ClientSchedule {
   client_ref: string;
   confirmed: boolean;
   learned_from: string[]; // week starts (Mondays)
   updated_at: string | null;
   visits: ScheduleVisit[];
+  observed_start_times?: ObservedStartTime[];
 }
 
 export interface SettingsFile {
@@ -115,16 +124,76 @@ export interface ScheduleFlag {
   client_id: string;
   client_ref: string;
   display_name?: string;
-  kind: "changed" | "suspended" | "no_bookings_in_period";
+  kind: "changed" | "changed_in_period" | "suspended" | "no_bookings_in_period" | "shared_carer_overlap";
+  related_client_id?: string;
+  // shared_carer_overlap only: this client's visit and the other client's, for suggesting a fix.
+  day?: DayKey;
+  booking_type?: string;
+  start?: string; // "HH:MM", this client's visit
+  duration_min?: number;
+  related_start?: string;
+  related_duration_min?: number;
+  related_booking_type?: string;
+  shared_dates?: number;
+  overlap_min?: number;
+  // Between the two clients, when both have a location in CareLineLive (numbers only).
+  distance_km?: number; // straight line, 1 decimal
+  travel_min_car?: number;
+  travel_min_foot?: number;
+  // changed_in_period only (day and booking_type above also apply): what changed, as data.
+  change?: "moved" | "one_week" | "variation";
+  from_start?: string | null; // usual "HH:MM"; null for a variation
+  to_start?: string; // the new or variant "HH:MM"
+  week?: string | null; // ISO Monday of the first week at the new time; null for a variation
   detail: string; // a ready-made sentence (dates already dd/mm/yyyy): shown as it is
+}
+
+// Two different clients who shared a carer on >= 2 distinct dates on this weekday (ids and numbers only).
+export interface CarerLink {
+  client_id: string;
+  related_client_id: string;
+  day: DayKey;
+  shared_dates: number;
+  distance_km?: number;
+  travel_min_car?: number;
+  travel_min_foot?: number;
+}
+
+// How many distinct weeks a carer (by settings id) worked each weekday in the bookings supplied.
+export interface CarerWeekdays {
+  carer_id: string;
+  weeks_supplied: number;
+  weeks_worked: number;
+  weekday_weeks: Partial<Record<DayKey, number>>;
+  avg_hours_per_week_worked: number;
+}
+
+// Per client seen in the bookings: ISO Mondays and a count only.
+export interface ClientActivity {
+  client_id: string;
+  first_week: string;
+  last_week: string;
+  weeks_booked: number;
+}
+
+// For an every-other-week visit: weeks it was seen vs weeks of that parity since it started.
+export interface VisitEvidence {
+  weeks_seen: number;
+  weeks_expected: number;
 }
 
 export interface LearnResult {
   weeks: string[]; // Mondays covered
+  carer_weekdays?: CarerWeekdays[]; // absent from an older service
+  carer_weekdays_unmatched?: number; // booking carer names not matched to a carer in Settings
+  continuity_shares?: Record<string, Record<string, number>>; // client id -> carer id -> share (0-1) of visits, from the history
   // display_name is for the screen only: it is not part of the stored schedule (strip it when saving).
   schedules: Record<string, ClientSchedule & { display_name?: string }>;
   one_offs: OneOffVisit[];
+  client_activity?: ClientActivity[]; // absent from an older service
+  visit_evidence?: Record<string, Record<string, VisitEvidence>>; // client id -> visit id; absent from an older service
   flags: ScheduleFlag[];
+  carer_links?: CarerLink[]; // absent from an older service
   counts?: Record<string, number>;
 }
 
@@ -160,6 +229,8 @@ export interface ReportCarer {
   travel_mode?: string; // "car" or other; the roster shows a car or a walking icon
   availability: { day: number; start: number; end: number }[];
   issues: string[];
+  // Supplied expiry dates only; true does not certify the underlying records.
+  expiry_checks?: { dbs: boolean; training: boolean };
 }
 
 export interface ReportClient {
@@ -187,7 +258,7 @@ export interface ReportVisit {
   moved: boolean; // carer(s) or time differ from the current rota
   locked: boolean;
   lock_reason: string | null;
-  unfilled_cause?: "rules" | "hours" | "weekly_max" | "travel_or_booked" | null;
+  unfilled_cause?: "rules" | "hours" | "weekly_max" | "days" | "travel_or_booked" | null;
   change_class?: "carer" | "time_with_change" | "time_note" | "time_within_tolerance" | "unchanged" | null;
   unfilled_reason: string | null;
   unfilled_detail: string[];
@@ -211,6 +282,7 @@ export interface Report {
   clients: ReportClient[];
   visits: ReportVisit[];
   routes: Record<string, Partial<Record<DayKey, RouteStop[]>>>;
+  handoff_issues?: { visit_ids: string[]; carer_id: string | null; day: number; reason: string }[];
   // The current rota in the same shape as `routes`, with travel_before per stop. Optional:
   // the roster rebuilds it from visits (without travel) when it is missing.
   current_routes?: Record<string, Partial<Record<DayKey, RouteStop[]>>>;
@@ -252,6 +324,7 @@ export interface FillCheck {
   because_rules: number;
   because_hours: number;
   because_weekly_max: number;
+  because_days?: number;
   because_travel_or_booked: number;
   unfilled_but_filled_in_current_rota: number;
   current_rota_fully_staffed: number;
@@ -326,7 +399,7 @@ export interface RunState {
 
 export interface SyncResult {
   counts: { carers: number; clients: number; addresses: number; leave: number };
-  carers: { id: string; name: string; teams: string[] }[];
+  carers: { id: string; name: string; teams: string[]; active?: boolean }[];
   clients: { id: string; ref: string; team: string }[];
   missing: {
     addresses: string[]; // client refs

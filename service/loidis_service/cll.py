@@ -99,7 +99,14 @@ def normalise(raw: dict) -> ApiData:
         g = (person.get("gender") or "").lower()
         addrs = (raw.get("carer_addresses") or {}).get(c["id"], [])
         lat, lon = _geo(addrs[0]) if addrs else (None, None)
-        tids = [t.get("id") for t in (((c.get("relationships") or {}).get("teams") or {}).get("data") or [])]
+        # The API returns teams only with include=teams, as a list of team objects; older and fake
+        # data use {"data": [{"id": ...}]}. Accept both, and take a name from the object if given.
+        rel_teams = (c.get("relationships") or {}).get("teams") or {}
+        items = rel_teams if isinstance(rel_teams, list) else (rel_teams.get("data") or [])
+        tids = [t.get("id") for t in items if isinstance(t, dict)]
+        for t in items:
+            if isinstance(t, dict) and t.get("id") not in team_name and (t.get("attributes") or {}).get("name"):
+                team_name[t["id"]] = t["attributes"]["name"]
         carers.append(
             ApiCarer(
                 id=str(c["id"]),
@@ -235,7 +242,7 @@ class CareLineLive:
 
     def fetch_raw(self) -> dict:
         clients = self.get_all("/clients", {"include": "preferred_address,default_team"})
-        carers = self.get_all("/carers", {"include": "person"})
+        carers = self.get_all("/carers", {"include": "person,teams"})  # GET; teams only come with include
         raw = {
             "clients": clients,
             "carers": carers,
@@ -248,6 +255,23 @@ class CareLineLive:
             raw["carer_addresses"][c["id"]] = self.get_all(f"/carers/{c['id']}/addresses")
             time.sleep(0.2)
         return raw
+
+
+def fetch_client_locations() -> dict[str, tuple[float, float]]:
+    """Geocoded client locations by CareLineLive client id (the id bookings carry).
+
+    Fake mode: from the made-up data, no network. Real mode: one read-only GET list of
+    clients with their preferred address; carers are not fetched.
+    """
+    from . import config
+
+    if config.fake_api():
+        from .fake_data import fake_api_raw
+
+        raw = fake_api_raw()
+    else:
+        raw = {"clients": CareLineLive().get_all("/clients", {"include": "preferred_address"})}
+    return {c.id: (c.lat, c.lon) for c in normalise(raw).clients if c.geo_ok}
 
 
 def fetch_api_data() -> ApiData:

@@ -1,6 +1,8 @@
 """Pluggable travel: default unchanged, a provider is used when given, missing pairs fall back."""
 
-from loidis_rota.models import Location
+from datetime import date
+
+from loidis_rota.models import Block, Carer, Client, Location, Problem, Visit
 from loidis_rota.report import build_report
 from loidis_rota.solver import solve_day, solve_week
 from loidis_rota.synthetic import generate
@@ -63,3 +65,28 @@ def test_default_solve_unchanged_by_the_refactor():
     b = solve_day(p, 0, {}, seconds=2)
     assert a.assigned.keys() == b.assigned.keys()
     assert sum(s.travel_before for r in a.routes.values() for s in r) == sum(s.travel_before for r in b.routes.values() for s in r)
+
+
+def test_close_visits_need_time_to_finish_and_travel_between_them():
+    nearby = Location(50.7014, -2.4)
+    clients = [Client("C1", "Test area", A, 0, "private"), Client("C2", "Test area", nearby, 0, "private")]
+    carer = Carer(
+        id="K1", area="Test area", home=A, travel_mode="car", skills=[], gender="female",
+        contracted_minutes_week=0, max_minutes_week=3000,
+        dbs_expiry=date(2028, 1, 1), training_expiry=date(2028, 1, 1),
+        availability=[Block(0, 18 * 60, 21 * 60)],
+    )
+    first = Visit("V1", "C1", 0, 18 * 60 + 45, 0, 60)
+    second = Visit("V2", "C2", 0, 19 * 60 + 30, 0, 30)
+    problem = Problem(date(2026, 11, 23), clients, [carer], [first, second])
+
+    fixed = solve_day(problem, 0, {}, seconds=1)
+    assert len(fixed.assigned) == 1
+    assert len(fixed.unfilled) == 1
+
+    second.window = 20
+    flexible = solve_day(problem, 0, {}, seconds=1)
+    first_stop, second_stop = flexible.routes[carer.id]
+    assert (first_stop.visit_id, second_stop.visit_id) == (first.id, second.id)
+    assert second_stop.travel_before == 3
+    assert second_stop.start >= first_stop.end + second_stop.travel_before

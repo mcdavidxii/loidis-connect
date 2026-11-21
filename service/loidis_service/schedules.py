@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from .bookings import Booking, _date, monday_of, require_valid, short_client_name
 from .errors import ServiceError
-from .settings_file import DAYS, ClientSchedule, ScheduleVisit, SettingsFile
+from .settings_file import DAYS, ClientSchedule, ScheduleVisit, SettingsFile, hhmm_to_min, norm_name
 
 log = logging.getLogger("loidis_service")
 
@@ -121,6 +121,160 @@ def _combine(files: list[bytes]) -> list[Booking]:
     return live
 
 
+def _shared_carer_overlaps(slots: list[dict], schedules: dict, settings: SettingsFile | None) -> list[dict]:
+    """Advisory only: use date-level evidence for each selected slot; emit no carer names.
+
+    Confirmed visits are preserved by the caller's UI. Match their times to source slots
+    only by an unambiguous, mutual nearest match within the same weekday and type.
+    """
+    effective = []
+    for slot in slots:
+        cid, wd, btype = slot["client_id"], slot["weekday"], slot["booking_type"]
+        previous = settings.client_schedules.get(cid) if settings else None
+        current = dict(slot)
+        if previous and previous.confirmed:
+            peers = [s for s in slots if (s["client_id"], s["weekday"], s["booking_type"]) == (cid, wd, btype)]
+            candidates = [v for v in previous.visits if DAYS[wd] in v.days and v.booking_type == btype]
+            if not candidates:
+                continue
+            distance = min(abs(hhmm_to_min(v.start) - slot["start"]) for v in candidates)
+            nearest = [v for v in candidates if abs(hhmm_to_min(v.start) - slot["start"]) == distance]
+            if len(nearest) != 1:
+                continue
+            visit = nearest[0]
+            reverse_distance = min(abs(s["start"] - hhmm_to_min(visit.start)) for s in peers)
+            if sum(abs(s["start"] - hhmm_to_min(visit.start)) == reverse_distance for s in peers) != 1 or distance != reverse_distance:
+                continue
+            current.update(start=hhmm_to_min(visit.start), duration=visit.duration_min,
+                           repeat=visit.repeat, anchor=visit.fortnight_anchor)
+        effective.append(current)
+
+    flags = []
+    for i, a in enumerate(effective):
+        for b in effective[i + 1:]:
+            if a["client_id"] == b["client_id"] or a["weekday"] != b["weekday"]:
+                continue
+            if a["repeat"] == b["repeat"] == "fortnightly" and (a["anchor"] - b["anchor"]).days % 14:
+                continue
+            overlap = min(a["start"] + a["duration"], b["start"] + b["duration"]) - max(a["start"], b["start"])
+            if overlap <= 0:
+                continue
+            shared_dates = {d for d in a["carers"] if a["carers"][d] & b["carers"].get(d, set())}
+            # Count dates, not rows or shared carers. Duplicates and double-up visits
+            # must not turn a single historical occasion into repeated evidence.
+            if len(shared_dates) < 2:
+                continue
+            for own, other in ((a, b), (b, a)):
+                cid = own["client_id"]
+                flags.append({
+                    "client_id": cid, "client_ref": schedules[cid]["client_ref"],
+                    "display_name": schedules[cid]["display_name"], "related_client_id": other["client_id"],
+                    "kind": "shared_carer_overlap",
+                    "day": DAYS[own["weekday"]], "booking_type": own["booking_type"],
+                    "start": hhmm(own["start"]), "duration_min": own["duration"],
+                    "related_start": hhmm(other["start"]), "related_duration_min": other["duration"],
+                    "related_booking_type": other["booking_type"], "shared_dates": len(shared_dates),
+                    "overlap_min": overlap,
+                    "detail": (f"{_DAYNAME[own['weekday']]} {hhmm(own['start'])}–{hhmm(own['start'] + own['duration'])} "
+                               f"and {hhmm(other['start'])}–{hhmm(other['start'] + other['duration'])} overlap by {overlap} minutes; "
+                               f"a shared carer was recorded on {len(shared_dates)} distinct dates in the supplied bookings. "
+                               "Review the times or plan separate carers.")})
+    return flags
+
+
+def shared_carer_links(slots: list[dict]) -> list[dict]:
+    """Pairs of different clients who had a carer in common on >=2 distinct dates on a
+    weekday (any slots that day). One entry per pair per weekday, client_id < related_client_id.
+    Ids, day and counts only: no names."""
+    by_day_client: dict[tuple[int, str], dict[date, set[str]]] = {}
+    for s in slots:
+        per_date = by_day_client.setdefault((s["weekday"], s["client_id"]), defaultdict(set))
+        for d, names in s["carers"].items():
+            per_date[d] |= names
+    links = []
+    keys = sorted(by_day_client)
+    for i, (wd_a, a) in enumerate(keys):
+        for wd_b, b in keys[i + 1:]:
+            if wd_a != wd_b or a == b:
+                continue
+            ca, cb = by_day_client[(wd_a, a)], by_day_client[(wd_b, b)]
+            n = sum(1 for d, names in ca.items() if names & cb.get(d, set()))
+            if n >= 2:
+                lo, hi = sorted((a, b))
+                links.append({"client_id": lo, "related_client_id": hi, "day": DAYS[wd_a], "shared_dates": n})
+    links.sort(key=lambda x: (DAYS.index(x["day"]), x["client_id"], x["related_client_id"]))
+    return links
+
+
+def add_clash_distances(flags: list[dict], locations: dict[str, tuple[float, float]]) -> int:
+    """Add distance_km (straight line), travel_min_car and travel_min_foot to each flag
+    or carer link (any dict with client_id / related_client_id; flags of another kind are
+    skipped) whose two clients both have a location. Numbers only.
+    Returns how many entries were given a distance."""
+    from loidis_rota.models import Location
+    from loidis_rota.travel import ROAD_FACTOR, distance_km, travel_minutes
+
+    n = 0
+    for f in flags:
+        if f.get("kind", "shared_carer_overlap") != "shared_carer_overlap":
+            continue
+        a, b = locations.get(f["client_id"]), locations.get(f.get("related_client_id"))
+        if not a or not b:
+            continue
+        la, lb = Location(*a), Location(*b)
+        f["distance_km"] = round(distance_km(la, lb) / ROAD_FACTOR, 1)  # undo the road factor: straight line
+        f["travel_min_car"] = travel_minutes(la, lb, "car")
+        f["travel_min_foot"] = travel_minutes(la, lb, "foot")
+        n += 1
+    return n
+
+
+def carer_weekdays(live: list[Booking], settings: SettingsFile | None) -> tuple[list[dict], int]:
+    """Which weekdays each carer usually works, from the live bookings (no API, no names returned).
+
+    Booking carer names are mapped to settings carer ids by the saved name matches, else by a unique
+    normalised-name match. Returns ({carer_id, weeks_supplied, weeks_worked, weekday_weeks,
+    avg_hours_per_week_worked} per carer id, number of booking names left unmatched)."""
+    if settings is None:
+        return [], 0
+    saved = settings.saved_matches()
+    by_name: dict[str, set[str]] = defaultdict(set)
+    for c in settings.carers:
+        if n := norm_name(c.name):
+            by_name[n].add(c.id)
+    known = {c.id for c in settings.carers}
+
+    def carer_id(name: str) -> str | None:
+        n = norm_name(name)
+        if saved.get(n) in known:
+            return saved[n]
+        ids = by_name.get(n, set())
+        return next(iter(ids)) if len(ids) == 1 else None
+
+    resolved: dict[str, str | None] = {}
+    weeks_supplied = len({monday_of(b.day) for b in live})
+    days: dict[str, dict[int, set[date]]] = defaultdict(lambda: defaultdict(set))
+    minutes: dict[str, dict[date, int]] = defaultdict(lambda: defaultdict(int))
+    for b in live:
+        wk = monday_of(b.day)
+        for name in {n for n in b.carer_names if norm_name(n)}:
+            if name not in resolved:
+                resolved[name] = carer_id(name)
+            cid = resolved[name]
+            if cid:
+                days[cid][b.day.weekday()].add(wk)
+                minutes[cid][wk] += b.duration
+    unmatched = len({norm_name(n) for n, cid in resolved.items() if cid is None})
+    out = []
+    for cid in sorted(days):
+        worked = {w for ws in days[cid].values() for w in ws}
+        out.append({
+            "carer_id": cid, "weeks_supplied": weeks_supplied, "weeks_worked": len(worked),
+            "weekday_weeks": {DAYS[wd]: len(ws) for wd, ws in sorted(days[cid].items())},
+            "avg_hours_per_week_worked": round(sum(minutes[cid].values()) / 60 / len(worked), 1)})
+    return out, unmatched
+
+
 def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile | None) -> dict:
     live = _combine(files)
     if not live:
@@ -140,16 +294,25 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
     period_changes: list[dict] = []
     display: dict[str, str] = {}
     refs: dict[str, str] = {}
+    retained_slots: list[dict] = []
+    visit_evidence: dict[str, dict[str, dict]] = {}
 
     for cid, bs in sorted(by_client.items()):
         refs[cid] = next((b.client_ref for b in bs if b.client_ref), "")
         display[cid] = short_client_name(next((b.client_name for b in bs if b.client_name), "")) or refs[cid]
         base_c = {"client_id": cid, "client_ref": refs[cid], "display_name": display[cid]}
         merged: dict[tuple, dict] = {}
+        observed_start_times: list[dict] = []
         by_slot: dict[tuple[int, str], list[Booking]] = defaultdict(list)
         for b in bs:
             by_slot[(b.day.weekday(), b.booking_type)].append(b)
         for (wd, btype), items in sorted(by_slot.items()):
+            observed: dict[int, set[date]] = defaultdict(set)
+            for b in items:
+                observed[b.start].add(monday_of(b.day))
+            for observed_start, observed_weeks in sorted(observed.items()):
+                observed_start_times.append({"day": DAYS[wd], "booking_type": btype, "start": hhmm(observed_start),
+                                             "weeks": [w.isoformat() for w in sorted(observed_weeks)]})
             slots = _cluster(items)
             infos = []
             for sl in slots:
@@ -162,12 +325,22 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                 dur = _mode([b.duration for b in sl])
                 need = _mode([b.expected for b in sl])
                 infos.append((sl, present, start, dur, need))
+            # A recurring time on both week parities establishes a weekly visit. Other
+            # clusters can be retimings of that visit; only a shared booking date is
+            # evidence that they are an additional visit rather than a replacement.
+            weekly_dates = [
+                {b.day for b in sl}
+                for sl, present, *_ in infos
+                if len(present) * 2 >= len(weeks)
+                and any((w - min(present)).days % 14 != 0 for w in present)
+            ]
             # a slot that moved by more than 30 minutes inside the period: its earlier and later
             # clusters share no week (counts only; the flag text has times, not names)
             for i, (_, pa, sa, *_r) in enumerate(infos):
                 for _, pb, sb, *_r2 in infos[i + 1:]:
                     if max(pa) < min(pb) or max(pb) < min(pa):
                         (ea, sa_), (la, sb_) = ((pa, sa), (pb, sb)) if max(pa) < min(pb) else ((pb, sb), (pa, sa))
+                        change = "moved" if len(la) >= 2 else "one_week"
                         if len(la) >= 2:
                             text = (f"{_DAYNAME[wd]} {btype}: the usual time moved from {hhmm(sa_)} to "
                                     f"{hhmm(sb_)} during the weeks supplied – check their visits")
@@ -175,7 +348,11 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                             wk0 = min(la)
                             text = (f"{_DAYNAME[wd]} {btype}: at {hhmm(sb_)} instead of the usual {hhmm(sa_)} in the "
                                     f"week of {wk0.strftime('%d/%m')} – a one-off or a new time? Check their visits")
-                        period_changes.append({**base_c, "kind": "changed_in_period", "detail": text})
+                        period_changes.append({
+                            **base_c, "kind": "changed_in_period", "detail": text,
+                            "day": DAYS[wd], "booking_type": btype, "change": change,
+                            "from_start": hhmm(sa_), "to_start": hhmm(sb_), "week": min(la).isoformat()})
+            classified = []
             for i, (sl, present, start, dur, need) in enumerate(infos):
                 pw = sorted(present)
                 # a later slot that shares no week with this one replaced it (a time change inside the
@@ -189,38 +366,112 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                 # a slot that replaced an earlier one is judged on the weeks since it started
                 wk = [w for w in weeks if w >= pw[0]] if replaced else weeks
                 repeat, anchor = None, None
+                retimed_weekly = False
                 # fortnightly: 4+ weeks counted, in 2+ weeks all the same parity and none of the other
                 if single_later:
                     pass  # one week at a new time after a regular one: listed, not added
                 elif (len(wk) >= 4 and len(pw) >= 2 and all((w - pw[0]).days % 14 == 0 for w in pw)):
-                    repeat, anchor = "fortnightly", pw[0]
+                    dates = {b.day for b in sl}
+                    retimed_weekly = any(
+                        max(dates) >= min(baseline) and max(baseline) >= min(dates)
+                        and not dates & baseline for baseline in weekly_dates)
+                    if not retimed_weekly:
+                        repeat, anchor = "fortnightly", pw[0]
                 elif len(pw) * 2 >= len(wk):  # at least half the weeks counted (rounded up)
                     repeat = "weekly"
+                classified.append((sl, present, start, dur, need, repeat, anchor, retimed_weekly))
+
+            # Shorter windows after a phased move can make two replacement times
+            # qualify as weekly. Keep the better-supported candidate unless a
+            # shared date proves that both visits occurred alongside each other.
+            # Resolve only overlapping ranges: phased moves retain their handling above.
+            selected_weekly_dates = []
+            retimed_weekly_indices = set()
+            weekly_candidates = sorted(
+                (i for i, candidate in enumerate(classified) if candidate[5] == "weekly"),
+                key=lambda i: (len(classified[i][1]), max(classified[i][1])), reverse=True)
+            for i in weekly_candidates:
+                dates = {b.day for b in classified[i][0]}
+                if any(max(dates) >= min(baseline) and max(baseline) >= min(dates)
+                       and not dates & baseline for baseline in selected_weekly_dates):
+                    retimed_weekly_indices.add(i)
+                else:
+                    selected_weekly_dates.append(dates)
+
+            for i, (sl, present, start, dur, need, repeat, anchor, retimed_weekly) in enumerate(classified):
+                if repeat == "fortnightly":
+                    dates = {b.day for b in sl}
+                    if any(max(dates) >= min(baseline) and max(baseline) >= min(dates)
+                           and not dates & baseline for baseline in selected_weekly_dates):
+                        repeat, retimed_weekly = None, True
+                if i in retimed_weekly_indices:
+                    repeat, retimed_weekly = None, True
+                    period_changes.append({
+                        **base_c, "kind": "changed_in_period",
+                        "detail": (f"{_DAYNAME[wd]} {btype}: {hhmm(start)} overlaps another weekly time, "
+                                   "with no bookings alongside it on the same date – kept as a time variation; "
+                                   "check their visits"),
+                        "day": DAYS[wd], "booking_type": btype, "change": "variation",
+                        "from_start": None, "to_start": hhmm(start), "week": None})
                 if repeat is None:
                     irregular += 1
                     for b in sorted(sl, key=lambda b: (b.day, b.start)):
                         one_offs.append({
                             **base_c, "date": b.day.isoformat(), "start": hhmm(round(b.start / ROUND_MIN) * ROUND_MIN),
                             "duration_min": b.duration, "booking_type": btype,
-                            "detail": "Happened in fewer than half of the weeks supplied, so it was not added."})
+                            "detail": ("A weekly visit was observed at another time, with no evidence of a separate visit "
+                                       "alongside the weekly pattern; "
+                                       "kept as a time variation for review, not an additional recurring visit."
+                                       if retimed_weekly else
+                                       "Happened in fewer than half of the weeks supplied, so it was not added.")})
                     continue
                 m = merged.setdefault((start, dur, btype, need, repeat, anchor), {"days": set()})
                 m["days"].add(wd)
+                if repeat == "fortnightly":
+                    expected = sum(1 for w in weeks if w >= anchor and (w - anchor).days % 14 == 0)
+                    m.setdefault("evidence", []).append((len(present), expected))
+                carers: dict[date, set[str]] = defaultdict(set)
+                for b in sl:
+                    carers[b.day].update(n for name in b.carer_names if (n := norm_name(name)))
+                retained_slots.append({"client_id": cid, "weekday": wd, "booking_type": btype,
+                                       "start": start, "duration": dur, "repeat": repeat, "anchor": anchor,
+                                       "carers": carers})
         visits: list[ScheduleVisit] = []
+        evidence: dict[str, dict] = {}
         for i, ((start, dur, btype, need, repeat, anchor), m) in enumerate(
                 sorted(merged.items(), key=lambda kv: (min(kv[1]["days"]), kv[0][0], kv[0][2])), 1):
             visits.append(ScheduleVisit(
                 id=f"v{i}", days=[DAYS[d] for d in sorted(m["days"])], start=hhmm(start), duration_min=dur,
                 booking_type=btype, carers_needed=need, repeat=repeat, fortnight_anchor=anchor))
             counts[repeat] += 1
+            if m.get("evidence"):
+                # the least supported day of the visit decides
+                seen, expected = min(m["evidence"], key=lambda e: (e[0] - e[1], e[0]))
+                evidence[f"v{i}"] = {"weeks_seen": seen, "weeks_expected": expected}
+        if evidence:
+            visit_evidence[cid] = evidence
         if visits:
+            # Preserve evidence across imports without affecting the selected visit pattern.
+            previous = settings.client_schedules.get(cid) if settings else None
+            history: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+            for h in [*(previous.observed_start_times if previous else []), *observed_start_times]:
+                history[(h["day"], h["booking_type"], h["start"])].update(h["weeks"])
+            observed_start_times = [
+                {"day": day, "booking_type": btype, "start": start, "weeks": sorted(observed_weeks)}
+                for (day, btype, start), observed_weeks in sorted(
+                    history.items(), key=lambda entry: (DAYS.index(entry[0][0]), entry[0][1], entry[0][2]))]
             sc = ClientSchedule(client_ref=refs[cid], confirmed=False, learned_from=[w.isoformat() for w in weeks],
-                                updated_at=now, visits=visits)
+                                updated_at=now, visits=visits, observed_start_times=observed_start_times)
             schedules[cid] = {**sc.to_dict(), "display_name": display[cid]}
             counts["visits"] += len(visits)
     one_offs.sort(key=lambda o: (o["date"], o["start"], o["client_id"]))
+    client_activity = [
+        {"client_id": cid, "first_week": min(monday_of(b.day) for b in bs).isoformat(),
+         "last_week": max(monday_of(b.day) for b in bs).isoformat(),
+         "weeks_booked": len({monday_of(b.day) for b in bs})}
+        for cid, bs in sorted(by_client.items())]
 
-    flags: list[dict] = list(period_changes)
+    flags: list[dict] = [*period_changes, *_shared_carer_overlaps(retained_slots, schedules, settings)]
     if client_list:
         ref_to_id = {r: c for c, r in refs.items() if r}
         if settings:
@@ -243,11 +494,17 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                               "detail": f"Schedule changed in CareLineLive on {_uk(row['last_update'])} – check their visits"})
     log.info("learn weeks=%d bookings=%d schedules=%d irregular=%d changed_in_period=%d flags=%d",
              n_weeks, len(live), len(schedules), irregular, len(period_changes), len(flags))
+    cw, cw_unmatched = carer_weekdays(live, settings)
     return {
         "weeks": [w.isoformat() for w in weeks],
+        "carer_weekdays": cw,
+        "carer_weekdays_unmatched": cw_unmatched,
         "schedules": schedules,
         "one_offs": one_offs,
+        "client_activity": client_activity,
+        "visit_evidence": visit_evidence,
         "flags": flags,
+        "carer_links": shared_carer_links(retained_slots),
         "counts": {
             "weeks": n_weeks, "bookings": len(live), "clients": len(by_client), "schedules": len(schedules),
             "visits": counts["visits"], "weekly": counts["weekly"], "fortnightly": counts["fortnightly"],

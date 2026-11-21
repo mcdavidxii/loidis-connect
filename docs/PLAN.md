@@ -131,3 +131,29 @@ and client packages.
 9. **Ask CareLineLive** whether booking read and allocation endpoints are planned, and
    whether carer compatibility rules, client schedule entries and rounds can be exported
    (no report does).
+
+## Ideas to design later
+
+### Remember how clashes were fixed (raised 2026-11-19)
+
+When the coordinator fixes a shared-carer clash on the schedules page, keep a record of
+the fix so that, the next time the same clash appears (for example CareLineLive still
+books the old times, or the same pair of clients clashes on another weekday), Loidis
+can offer that fix first ("Last time: <client> moved to 19:40"), and later let the rota
+engine use it. Not designed yet; a first sketch:
+
+- **What to record:** the two client IDs, weekday, visit types and original times, which
+  visit moved and to what start and length, who approved it and when. Client IDs only,
+  no names or addresses; it is personal data, so it follows the retention and audit
+  rules in [`COMPLIANCE.md`](COMPLIANCE.md).
+- **Where:** the settings file today, or the database (`docs/DATABASE.md`) once it is in
+  use, so the history is shared between coordinators.
+- **How it is used:** on the next learn, a clash matching a recorded fix shows that fix
+  as the first suggestion, still opened in the editor for the coordinator to approve. It
+  never applies on its own (rule 6 in `CLAUDE.md`).
+- **Later, in the engine:** fixes repeated over time could become a soft preference for
+  that pair of clients (for example "keep at least N minutes apart" or "prefer separate
+  carers"), weighed against travel and continuity.
+- **Open questions:** when a remembered fix should stop applying (the client's package
+  changes, a carer leaves); whether a fix that keeps getting undone in CareLineLive
+  means the suggestion is wrong; and whether the coordinator wants to see the history.

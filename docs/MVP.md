@@ -72,7 +72,32 @@ Both modes read the same inputs and show the same overview against the current r
 **Early draft, then final check (client schedules).** CareLineLive has no API or export for client schedule entries, so
 the app learns each client's regular visits from past bookings (**Learn schedules**: one or more past weeks of bookings
 CSVs and the client list). The coordinator confirms or corrects them (the app flags clients whose schedule changed in
-CareLineLive, suspended clients, and one-off visits), and they are kept in the settings file. Then:
+CareLineLive, suspended clients, and one-off visits), and they are kept in the settings file. Weekly pattern opens with
+clients who have at least one recurring visit, grouped by their branch in Settings and sorted by surname. The screen
+uses names from the client list, loaded bookings or the current Learn schedules result. Use **No schedule** to find a
+client and add their first visit. Loidis also flags
+overlapping times for visits booked to a shared carer on multiple dates. The clashing visit cards are marked; the
+marker opens the clash details: a small timeline of the two visits, the approximate straight-line distance between
+the clients and rough car and walking times (from their CareLineLive locations, read-only; only the distance and
+minutes reach the screen), and editors for the start and end of either client's visit. Quick-fill buttons move one
+visit clear of the other plus the estimated car time (at least 5 minutes; 10 minutes when a location is missing),
+and a live check says whether the times still overlap. "Keep length" (on by default) moves the end with the start
+and vice versa; with it off, changing an end time changes the visit's length, and the editor warns that this
+changes the client's care time. While a time is being edited (in the clash details or the time editor), Loidis
+also warns, before saving, if the new time overlaps the client's own other visits that day, or overlaps or leaves
+too little travel time before or after a visit of any client who has shared a carer with this one on that weekday
+(at least two dates in the bookings). These are warnings only; the coordinator can still save. The marker drops
+once the times no longer overlap. Loidis also works out a suggested fix for every clash (the visit that starts
+first keeps its time; the other starts after it ends plus the travel allowance, rounded to 5 minutes; a
+time-critical visit is not moved, the other moves earlier instead). The coordinator reviews them in one list, where
+fixes that would cause another clash or move a visit by more than an hour start unticked, and applies the selected
+ones together (or all of them at once with Apply all). Moved visits are labelled "Adjusted" (also a Status filter) and the whole batch can be undone. Visits whose time changed during
+the weeks supplied get a "Time changed" marker showing the times seen and their weeks, with a button to use any of
+them.
+Double-click a visit card to edit just
+that weekday's start; saving it confirms the client's schedule, as the Edit drawer does. The search (in the Weekly pattern or the top bar: client reference or name, visit time or visit type) and filters for area, status, day and visit type narrow the weekly pattern; the flags list and one-off visits follow the search and area, and flags can also be filtered by kind. When the same day
+and booking type has several previously observed starts, the schedule editor shows those times and their weeks
+for reference. The start the coordinator confirms is the one used in drafts. Then:
 
 - **Draft:** before CareLineLive has generated the week, run a **new rota** from the confirmed schedules for a chosen Monday.
   It is labelled as a draft, has no booking IDs, and says which clients are missing a schedule or unconfirmed. Export it to
@@ -146,6 +171,16 @@ Connect holds:
   only restrict where the coordinator needs them to. A carer can instead be marked not
   available. Trade-off: no input needed, but until per-day limits exist (maximum hours per day,
   maximum span) the engine may plan long or split days; the weekly maximum still applies.
+  A carer without their own limits gets the defaults: at most 60 h and 5 working days a week
+  (60 h chosen to match current practice; opt-outs from the Working Time Regulations' 48 h average
+  are for Loidis's HR adviser to confirm). Working days
+  can be loaded from a CSV on the Settings screen (Import working days, with a template), previewed
+  before they apply, then kept in the settings file. **Suggest from bookings** suggests fixed days for carers
+  from the bookings history loaded with Learn schedules (days worked in at least half of their weeks, up
+  to their days-a-week maximum). Carers whose days were imported are left unticked in the preview.
+  A carer with no usable weekday pattern can be left flexible, so each rota can choose their days up to
+  their weekly limit. The preview shows that limit and lets the coordinator enable flexibility individually
+  for an active carer with no working-hours blocks.
 - **Weekly maximum hours.**
 - **Skills** (for example hoist, medication, nights).
 - **DBS expiry and training expiry** (from the API if available, see open questions;
@@ -175,7 +210,7 @@ explanation of each:
 | Arrival tolerance (Improve my rota only) | 15 min (placeholder: to confirm with the coordinator and Loidis's contracts; not a regulatory or contractual standard) | A visit that keeps its carer and moves by no more than this is a note, not a change to apply |
 | Pay rate, mileage rate, travel time paid | Engine defaults until the coordinator confirms | Used to cost travel |
 
-Teams are planned separately: **Leeds** and **Weymouth**, where Weymouth also covers the Dorchester team (the agency has three CareLineLive teams). A carer with no team in CareLineLive is not planned (warning).
+Teams are planned separately: **Leeds** and **Weymouth**, where Weymouth also covers the Dorchester team (the agency has three CareLineLive teams). Who is planned is decided by each carer's **Active in planning** tick in Settings (new carers from a sync start ticked only if CareLineLive marks them active). A team places a carer in an area; a carer with no team is placed by their visits, and only left out (warning) if they have none.
 
 ### 3. Run
 - Choose **New rota** or **Improve my rota**, and the week.
@@ -212,7 +247,7 @@ Teams are planned separately: **Leeds** and **Weymouth**, where Weymouth also co
 |---|---|---|
 | Visits for the week | Optimised bookings CSV (Reports > Bookings, CSV option), uploaded | Booking ID, client ID, date, times, booking type, expected and allocated carers, carers by name, team. The allocated carers are the "current rota" |
 | Carers, clients, addresses, teams, transport, leave | CareLineLive API, GET only, fetched during the run | Map coordinates from CareLineLive's own geocoding; flag any missing |
-| Working hours (default any time), weekly maximum, skills | Settings file | Decisions 2026-11-16 and 2026-11-17 |
+| Working hours (default any time; days can be imported from a CSV), weekly maximum (default 60 h), days a week (default 5), skills | Settings file | Decisions 2026-11-16, 2026-11-17 and 2026-11-19 |
 | Do-not-send, safeguarding bar, gender preference, required skills, time-critical | Settings file | Decision 2026-11-16 |
 | DBS and training expiry | API if available (to check), else settings file | |
 | Carer name matches | Settings file | |
@@ -266,6 +301,12 @@ This is a **write to CareLineLive**. It needs the user's explicit approval in ch
 and a token that is allowed to create rounds (a view-only user cannot). It is **out of
 scope for the engine test**. Details: [`CARELINELIVE.md`](CARELINELIVE.md) ("Visit
 rounds").
+
+For the current trial, Export shows the suggested groups in the day-and-carer worksheet
+and explains the Roster Plan handoff. Download `entry-by-client.csv` to find the existing
+bookings in the plan, queue carer allocations and review before applying. A schedule-based
+draft needs a final check against generated bookings first. The regular roster supports
+allocating a round together. A comparable whole-round action inside a plan is unverified.
 
 ## Scope
 

@@ -125,9 +125,9 @@ def test_unfilled_visits_say_why_and_are_counted(two_runs):
         unfilled = [v for rep in res["teams"].values() for v in rep["visits"] if not v["assigned"]]
         assert fc["unfilled"] == len(unfilled) == res["comparison"]["engine"]["unfilled"] > 0
         assert fc["unfilled"] == (fc["because_rules"] + fc["because_hours"] + fc["because_weekly_max"]
-                                  + fc["because_travel_or_booked"])
+                                  + fc["because_days"] + fc["because_travel_or_booked"])
         causes = {v["unfilled_cause"] for v in unfilled}
-        assert causes <= {"rules", "hours", "weekly_max", "travel_or_booked"} and None not in causes
+        assert causes <= {"rules", "hours", "weekly_max", "days", "travel_or_booked"} and None not in causes
         assert all(v["unfilled_reason"] for v in unfilled)
         assert all(v["unfilled_cause"] is None for rep in res["teams"].values() for v in rep["visits"] if v["assigned"])
         # the made-up current rota is not feasible: it breaks rules and double-books carers
@@ -246,7 +246,7 @@ def test_improve_changes_are_explained(two_runs):
     _, res = result_of(two_runs, "improve")
     ch = res["changes"]
     assert [(c["date"], c["booked_start"]) for c in ch] == sorted((c["date"], c["booked_start"]) for c in ch)
-    allowed = ("current carer", "fills an unallocated booking", "saves ", "familiar carer", "fairer hours", "better overall", "start moves to fit")
+    allowed = ("current carer", "fills an unallocated booking", "saves ", "familiar carer", "fairer hours", "better overall", "start moves to fit", "start must move")
     for c in ch:
         assert set(c) == {"booking_id", "client_ref", "date", "booked_start", "new_start", "from_carers", "to_carers", "kind", "reason", "new_time_needed", "forced_by_rules"}
         assert c["kind"] in ("carer", "time_with_change")
@@ -364,7 +364,8 @@ def test_exports(client, two_runs):
     rows = csv_download(client, imp_id, "notes.csv")
     assert rows[0] == NOTES_COLS
     body = rows[1:]
-    assert len(body) == len(imp_res["time_notes"]) > 0
+    # The generated plan can legitimately require every moved start time.
+    assert len(body) == len(imp_res["time_notes"])
     tol = imp_res["arrival_tolerance_minutes"]
     for r in body:
         assert r[10] in (f"within {tol} min \u2013 no edit needed", "Short gap \u2013 check travel")

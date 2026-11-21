@@ -49,7 +49,7 @@ export async function learnSchedules(input: { bookings: File[]; clientList?: Fil
   const res = await fetch(`${BASE}/schedules/learn`, { method: "POST", body: form });
   if (!res.ok) return fail(res);
   const body = await res.json();
-  return { weeks: body.weeks ?? [], schedules: body.schedules ?? {}, one_offs: body.one_offs ?? [], flags: body.flags ?? [], counts: body.counts };
+  return { weeks: body.weeks ?? [], schedules: body.schedules ?? {}, one_offs: body.one_offs ?? [], flags: body.flags ?? [], counts: body.counts, carer_links: body.carer_links, carer_weekdays: body.carer_weekdays, carer_weekdays_unmatched: body.carer_weekdays_unmatched, continuity_shares: body.continuity_shares, client_activity: body.client_activity, visit_evidence: body.visit_evidence };
 }
 
 export interface StartRunInput {
@@ -60,6 +60,7 @@ export interface StartRunInput {
   clientList?: File; // the CareLineLive client CSV, if uploaded (both sources)
   settings: SettingsFile;
   continuity?: File;
+  continuityShares?: Record<string, Record<string, number>>; // from the bookings history (Learn schedules)
   mode: "new" | "improve";
   changeCostPence: number;
   locks: Record<string, string>; // booking_id -> carer id
@@ -76,6 +77,7 @@ export async function startRun(input: StartRunInput): Promise<string> {
   }
   form.set("settings", new File([settingsToJson(input.settings)], "settings.json", { type: "application/json" }));
   if (input.continuity) form.set("continuity", input.continuity);
+  if (input.continuityShares && Object.keys(input.continuityShares).length) form.set("continuity_shares", JSON.stringify(input.continuityShares));
   form.set("mode", input.mode);
   form.set("change_cost_pence", String(input.changeCostPence));
   form.set("locks", JSON.stringify(input.locks));
@@ -95,6 +97,26 @@ export function deleteRun(id: string): void {
   fetch(`${BASE}/runs/${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true }).catch(() => undefined);
 }
 
-export function exportUrl(id: string, file: "allocation.csv" | "changes.csv" | "notes.csv" | "entry-by-client.csv" | "entry-by-carer.csv"): string {
-  return `${BASE}/runs/${encodeURIComponent(id)}/export/${file}`;
+export interface ExportQuery {
+  teams?: string[];
+  clients?: string[];
+  carers?: string[];
+  days?: string[]; // "mon".."sun"
+  changesOnly?: boolean;
+}
+
+// Ids and day keys only, never names. A missing or empty list means "no limit".
+export function exportUrl(
+  id: string,
+  file: "allocation.csv" | "changes.csv" | "notes.csv" | "entry-by-client.csv" | "entry-by-carer.csv",
+  options?: ExportQuery,
+): string {
+  const q = new URLSearchParams();
+  if (options?.teams?.length) q.set("teams", options.teams.join(","));
+  if (options?.clients?.length) q.set("clients", options.clients.join(","));
+  if (options?.carers?.length) q.set("carers", options.carers.join(","));
+  if (options?.days?.length) q.set("days", options.days.join(","));
+  if (options?.changesOnly) q.set("changes_only", "1");
+  const qs = q.toString();
+  return `${BASE}/runs/${encodeURIComponent(id)}/export/${file}${qs ? `?${qs}` : ""}`;
 }

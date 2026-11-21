@@ -18,14 +18,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import config
 from .bookings import monday_of, parse_bookings, require_valid
-from .cll import fetch_api_data
-from .continuity import parse_continuity
+from .cll import fetch_api_data, fetch_client_locations
+from .continuity import carer_shares_from_bookings, parse_continuity, parse_shares
 from .draftcheck import parse_draft
 from .errors import ServiceError
 from .matching import match_carers
-from .result import allocation_csv, changes_csv, entry_csv, notes_csv
+from .result import allocation_csv, changes_csv, entry_csv, filter_result, notes_csv, parse_export_filter
 from .runs import RunStore
-from .schedules import learn, parse_client_list, scheduled_bookings
+from .schedules import _combine, add_clash_distances, learn, parse_client_list, scheduled_bookings
 from .settings_file import SettingsFile
 
 log = logging.getLogger("loidis_service")
@@ -140,6 +140,8 @@ def create_app(store: RunStore | None = None) -> FastAPI:
         bookings = await _file(form, "bookings", required=not schedules)
         settings = await _file(form, "settings")
         continuity = await _file(form, "continuity")
+        raw_shares = form.get("continuity_shares")
+        continuity_shares = parse_shares(raw_shares if isinstance(raw_shares, str) else None)
         client_list = await _file(form, "client_list")
         draft = await _file(form, "draft")
         mode = form.get("mode") or ("new" if schedules else None)
@@ -190,7 +192,7 @@ def create_app(store: RunStore | None = None) -> FastAPI:
             if not made:
                 raise ServiceError("No confirmed client schedule has a visit in that week.", 422)
         run = runs().create(
-            {"bookings": bookings, "settings": settings, "continuity": continuity, "mode": mode,
+            {"bookings": bookings, "settings": settings, "continuity": continuity, "continuity_shares": continuity_shares, "mode": mode,
              "change_cost_pence": cost, "locks": locks, "source": source, "week_start": week_start,
              "client_list": client_list, "draft": draft}
         )
@@ -206,7 +208,21 @@ def create_app(store: RunStore | None = None) -> FastAPI:
         client_list = await _file(form, "client_list")
         settings_raw = await _file(form, "settings")
         settings = SettingsFile.from_json(settings_raw) if settings_raw else None
-        return _json(learn(files, client_list, settings))
+        result = learn(files, client_list, settings)
+        shares, _unmatched = carer_shares_from_bookings(_combine(files), settings)
+        result["continuity_shares"] = shares
+        clashes = [f for f in result.get("flags", []) if f.get("kind") == "shared_carer_overlap"]
+        links = result.get("carer_links", [])
+        if clashes or links:
+            try:
+                locations = fetch_client_locations()  # fetched once
+                n = add_clash_distances(clashes, locations)
+                m = add_clash_distances(links, locations)
+                log.info("distances added to %d of %d clash flags and %d of %d carer links",
+                         n, len(clashes), m, len(links))
+            except Exception:  # best effort: the flags are still useful without distances
+                log.info("clash distances unavailable")
+        return _json(result)
 
     @app.post("/validate")
     async def validate(request: Request):
@@ -232,35 +248,38 @@ def create_app(store: RunStore | None = None) -> FastAPI:
             raise ServiceError("Run not found (it may have been deleted).", 404)
         return _json({"deleted": True})
 
+    def _filtered(result, teams, clients, carers, days, changes_only):
+        return filter_result(result, parse_export_filter(result, teams, clients, carers, days, changes_only))
+
     @app.get("/runs/{run_id}/export/allocation.csv")
-    async def export_allocation(run_id: str):
+    async def export_allocation(run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
         run = get_run(run_id)
         if run.result is None:
             raise ServiceError("No result yet.", 409)
-        return _download(allocation_csv(run.result), "allocation.csv", "text/csv", bom=True)
+        return _download(allocation_csv(_filtered(run.result, teams, clients, carers, days, changes_only)), "allocation.csv", "text/csv", bom=True)
 
     @app.get("/runs/{run_id}/export/changes.csv")
-    async def export_changes(run_id: str):
+    async def export_changes(run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
         run = get_run(run_id)
         if run.result is None:
             raise ServiceError("No result yet.", 409)
-        return _download(changes_csv(run.result), "changes.csv", "text/csv", bom=True)
+        return _download(changes_csv(_filtered(run.result, teams, clients, carers, days, changes_only)), "changes.csv", "text/csv", bom=True)
 
     @app.get("/runs/{run_id}/export/notes.csv")
-    async def export_notes(run_id: str):
+    async def export_notes(run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
         run = get_run(run_id)
         if run.result is None:
             raise ServiceError("No result yet.", 409)
-        return _download(notes_csv(run.result), "notes.csv", "text/csv", bom=True)
+        return _download(notes_csv(_filtered(run.result, teams, clients, carers, days, changes_only)), "notes.csv", "text/csv", bom=True)
 
     @app.get("/runs/{run_id}/export/entry-by-{view}.csv")
-    async def export_entry(run_id: str, view: str):
+    async def export_entry(run_id: str, view: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
         if view not in ("client", "carer"):
             raise ServiceError("Not found.", 404)
         run = get_run(run_id)
         if run.result is None:
             raise ServiceError("No result yet.", 409)
-        return _download(entry_csv(run.result, view), f"entry-by-{view}.csv", "text/csv", bom=True)
+        return _download(entry_csv(_filtered(run.result, teams, clients, carers, days, changes_only), view), f"entry-by-{view}.csv", "text/csv", bom=True)
 
     @app.post("/sync")
     async def sync(request: Request):
@@ -304,7 +323,8 @@ def create_app(store: RunStore | None = None) -> FastAPI:
         for c in api.carers:
             sc = settings.carer(c.id) if settings else None
             teams = (sc.teams if sc and sc.teams else None) or api_carer_team.get(c.id) or teams_from_bookings.get(c.id, [])
-            carers_out.append({"id": c.id, "name": (sc.name if sc and sc.name else "") or c.display_name, "teams": list(teams)})
+            carers_out.append({"id": c.id, "name": (sc.name if sc and sc.name else "") or c.display_name, "teams": list(teams),
+                               "active": c.active})  # CareLineLive's own active flag, for carers new to the settings
 
         in_week = {b.client_id for b in bookings}
         no_address = [

@@ -154,6 +154,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         draft: source === "bookings" ? (draftFile ?? undefined) : undefined,
         settings,
         continuity: continuity ?? undefined,
+        continuityShares: learned?.continuity_shares,
         mode: source === "schedules" ? "new" : draftFile ? "improve" : mode,
         changeCostPence: settings.agency.change_cost_pence,
         locks,
@@ -179,7 +180,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       setRunning(false);
     }
-  }, [bookings, settings, continuity, mode, locks, source, weekStart, draftFile, clientList]);
+  }, [bookings, settings, continuity, mode, locks, source, weekStart, draftFile, clientList, learned]);
 
   const value = useMemo<AppState>(
     () => ({

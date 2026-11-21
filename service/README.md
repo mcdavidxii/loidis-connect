@@ -127,6 +127,32 @@ no geocoded address, a carer written under a nickname in the bookings, approved 
 leave). It is in the same JSON shape as the real API, so the real parsing code runs on it.
 Names are invented words; the tests check none reaches a log or an error.
 
+## Database (B2, made-up data only)
+
+The data layer from `../docs/DATABASE.md` is built but **not used by the upload, run and download flow yet**:
+that flow still stores nothing. Code: `db.py` (connection), `db_schema.py` (SQLAlchemy Core tables),
+`migrations/` (Alembic), `audit.py`, `access.py` (roles and `require(user, "read_safeguarding")`),
+`settings_store.py` (settings file in and out of the tables) and `retention.py`.
+
+```bash
+cd service
+.venv/Scripts/python -m pip install -r requirements.txt
+cp .env.example .env                          # then edit the three passwords; .env is git-ignored
+docker compose up -d db                       # PostgreSQL 16 on 127.0.0.1:5433, named volume loidis_pgdata
+set -a; . ./.env; set +a                      # Git Bash; in PowerShell set the same variables by hand
+.venv/Scripts/python -m alembic upgrade head  # creates the tables and the loidis_app / loidis_audit_reader roles
+docker compose stop db                        # stop, keeping the data (docker compose down -v deletes it)
+
+# tests: a throwaway PostgreSQL on 127.0.0.1:5434 (in memory, throwaway password)
+docker compose -f docker-compose.test.yml up -d
+.venv/Scripts/python -m pytest tests/test_access.py tests/test_db_audit.py tests/test_db_settings_retention.py
+docker compose -f docker-compose.test.yml down
+```
+
+Without the test database the database tests are **skipped** (with the command to start it), and the rest of the
+suite runs as before. `tests/test_access.py` needs no database. The service connects as `loidis_app`, which has no
+UPDATE or DELETE on `audit_log`; migrations run as the owner `loidis_owner`.
+
 ## Tests
 
 ```bash
@@ -182,7 +208,8 @@ Details and field lists are in `docs/ENGINE_API.md`.
 ## Search time
 
 `agency.search_seconds_per_day` (settings file; 10 if absent, "Quick"; the UI also offers 30, "Thorough"; any 1 to 120 is valid) is the search time per day per
-region; a run is about 7 times that plus 10 seconds (10 gives about 80 seconds, 30 about 5 minutes). On the made-up
+region. The initial pass uses this budget for each day. A scarce-cover retry can add a second pass
+with roughly half that budget per day. On the made-up
 week 5 seconds a day gave the same fill and travel as 30 (48 s against 301 s).
 
 ## Fewer fills than the current rota
@@ -203,4 +230,4 @@ heavily broken this way (93 of 201 feasible), so it is a poor baseline for fill 
   changes are labelled (`forced_by_rules`) and counted apart in `change_summary`.
 - A time-critical visit at the very edge of a shift stretches that block by the travel
   time (at most 90 minutes) so it can be filled (warning `hours_padded`).
-- Real runs take about `search_seconds_per_day` x 7 seconds (the regions search at once).
+- Regions search at the same time. The optional scarce-cover retry adds to the usual seven daily searches.

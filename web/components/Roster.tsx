@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { addDays } from "@/lib/time";
 import type { Change, Report, ReportVisit } from "@/lib/types";
 import { useApp } from "./AppProvider";
@@ -26,7 +26,22 @@ import { Button, Segmented, inputCls } from "./ui";
 
 type StatusFilter = "all" | "changed" | "unallocated";
 
-export function Roster({ reports, changes }: { reports: Record<string, Report>; changes: Change[] }) {
+// readOnly: a plain view of the given reports (the Export preview): no details drawer, no filter
+// or highlight bars, rows with nothing in them are hidden. note(group) adds a line under the
+// controls, and onGroupChange tells the parent which rows (client or carer) are showing.
+export function Roster({
+  reports,
+  changes,
+  readOnly = false,
+  note,
+  onGroupChange,
+}: {
+  reports: Record<string, Report>;
+  changes: Change[];
+  readOnly?: boolean;
+  note?: (group: "client" | "carer") => ReactNode;
+  onGroupChange?: (g: "client" | "carer") => void;
+}) {
   const { locks, toggleLock, query } = useApp();
   const teams = Object.keys(reports);
   const [layout, setLayout] = useState<"week" | "day">("week");
@@ -46,6 +61,10 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
   const returnFocus = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    onGroupChange?.(group);
+  }, [group, onGroupChange]);
 
   // Day view starts at about 06:30; week view starts at the left edge.
   useEffect(() => {
@@ -87,9 +106,10 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
     isHighlighted,
     visible,
     query,
-    filtering: typeFilter !== "all" || statusFilter !== "all",
+    filtering: readOnly || typeFilter !== "all" || statusFilter !== "all",
     onSelect: setSelected,
     onOpen: (team, id, el) => {
+      if (readOnly) return;
       returnFocus.current = el;
       setSelected(id);
       setOpen({ team, id });
@@ -114,7 +134,7 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
 
   return (
     <div>
-      <div className="mb-3 flex flex-wrap items-center gap-3">
+      <div className="mb-3 flex flex-wrap items-center gap-3 print:hidden">
         <Segmented<"week" | "day">
           label="Layout"
           value={layout}
@@ -133,15 +153,17 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
             { id: "carer", label: "By carer" },
           ]}
         />
-        <Segmented<View>
-          label="Rota to show"
-          value={view}
-          onChange={setView}
-          options={[
-            { id: "current", label: "Your rota" },
-            { id: "engine", label: "Suggested rota" },
-          ]}
-        />
+        {!readOnly && (
+          <Segmented<View>
+            label="Rota to show"
+            value={view}
+            onChange={setView}
+            options={[
+              { id: "current", label: "Your rota" },
+              { id: "engine", label: "Suggested rota" },
+            ]}
+          />
+        )}
         <div className="ml-auto flex items-center gap-1">
           {layout === "day" ? (
             <>
@@ -167,6 +189,7 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
           ) : (
             <span className="px-2 text-sm font-semibold">{weekTitle}</span>
           )}
+          {!readOnly && (
           <button
             type="button"
             aria-label="Reset filters and highlights"
@@ -182,9 +205,13 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
           >
             <IconRefresh aria-hidden className="h-4 w-4 text-muted" />
           </button>
+          )}
         </div>
       </div>
 
+      {note && <div className="mb-3 text-sm text-muted">{note(group)}</div>}
+
+      {!readOnly && (
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Segmented<StatusFilter>
           label="Show"
@@ -309,6 +336,7 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
           />
         )}
       </div>
+      )}
 
       <ul className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted" aria-label="Booking types">
         {TYPES.map((t) => (
@@ -335,7 +363,7 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
         tabIndex={0}
         role="region"
         aria-label="Rota grid, scrollable"
-        className={`overflow-auto rounded-xl border border-line bg-surface ${expanded ? "" : "h-[calc(100vh-260px)] min-h-[420px]"}`}
+        className={`relative overflow-auto rounded-xl border border-line bg-surface ${expanded ? "" : "h-[calc(100vh-260px)] min-h-[420px]"} print:h-auto print:overflow-visible`}
       >
       {layout === "week" ? (
         <RosterWeek reports={reports} teams={activeTeams} group={group} ctx={ctx} onDay={(d) => { setDay(d); setLayout("day"); }} />
@@ -352,7 +380,7 @@ export function Roster({ reports, changes }: { reports: Record<string, Report>; 
       </div>
       {layout === "day" && <p className="mt-2 text-xs text-muted">Click a visit to select it. Double-click, or press Enter, for details. Escape closes them.</p>}
 
-      {openV && openReport && (
+      {!readOnly && openV && openReport && (
         <VisitDrawer
           v={openV}
           report={openReport}

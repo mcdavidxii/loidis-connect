@@ -68,3 +68,75 @@ def recent_carers_from_report(
         if share >= RECENT_SHARE:
             out[cid].add(next(iter(hits)))
     return {c: sorted(v) for c, v in out.items()}, stats
+
+
+def carer_shares_from_bookings(live_bookings, settings) -> tuple[dict[str, dict[str, float]], int]:
+    """{client id: {carer id: share 0-1}} from the bookings history, and how many booking carer
+    names could not be matched to a settings carer. IDs and numbers only.
+
+    share = the carer's visits to the client / the client's visits that had a carer. Visits with no
+    carer do not count. Names are matched without the API, as `schedules.carer_weekdays` does: a
+    saved name match first, then a unique normalised-name match against the settings carers."""
+    if settings is None:
+        return {}, 0
+    saved = settings.saved_matches()
+    by_name: dict[str, set[str]] = defaultdict(set)
+    for c in settings.carers:
+        if n := norm_name(c.name):
+            by_name[n].add(c.id)
+    known = {c.id for c in settings.carers}
+    resolved: dict[str, str | None] = {}
+
+    def carer_id(name: str) -> str | None:
+        n = norm_name(name)
+        if n not in resolved:
+            if saved.get(n) in known:
+                resolved[n] = saved[n]
+            else:
+                ids = by_name.get(n, set())
+                resolved[n] = next(iter(ids)) if len(ids) == 1 else None
+        return resolved[n]
+
+    visits: dict[str, int] = defaultdict(int)
+    by_carer: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for b in live_bookings:
+        if getattr(b, "cancelled", False):
+            continue
+        names = {n for n in b.carer_names if norm_name(n)}
+        if not names:
+            continue
+        visits[b.client_id] += 1
+        for cid in {carer_id(n) for n in names} - {None}:
+            by_carer[b.client_id][cid] += 1
+    unmatched = len([n for n, cid in resolved.items() if cid is None])
+    shares = {
+        client: {carer: round(k / visits[client], 3) for carer, k in sorted(cs.items())}
+        for client, cs in by_carer.items()
+    }
+    return shares, unmatched
+
+
+def parse_shares(raw: str | None) -> dict[str, dict[str, float]]:
+    """Validate the `continuity_shares` form field (JSON: client id -> carer id -> 0-1)."""
+    import json
+
+    if not raw or not raw.strip():
+        return {}
+    bad = ServiceError("continuity_shares must be a JSON object of client ID to carer ID to a share from 0 to 1.", 422)
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise bad from None
+    if not isinstance(data, dict):
+        raise bad
+    out: dict[str, dict[str, float]] = {}
+    for cid, inner in data.items():
+        if not isinstance(inner, dict):
+            raise bad
+        row = {}
+        for k, v in inner.items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
+                raise bad
+            row[str(k)] = float(v)
+        out[str(cid)] = row
+    return out

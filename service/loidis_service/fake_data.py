@@ -405,7 +405,8 @@ def rows_csv(rows: list[dict]) -> str:
             "Start": _hms(r["start"]), "Finish": _hms(r["start"] + r["duration"]),
             "Duration": f"{r['duration'] // 60}:{r['duration'] % 60:02d}", "BookingType": r["type"],
             "ClientName": c.name, "ClientReferenceCode": c.ref, "ExpectedCarers": r["need"],
-            "AllocatedCarers": 0, "Carers": "", "IsCancelled": "Yes" if r["cancelled"] else "No",
+            "AllocatedCarers": 0, "Carers": ", ".join(r.get("carers", [])),
+            "IsCancelled": "Yes" if r["cancelled"] else "No",
             "Team": c.team,
         }
         w.writerow([row.get(col, "") for col in KNOWN_COLUMNS])

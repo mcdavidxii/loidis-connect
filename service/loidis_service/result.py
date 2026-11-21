@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import statistics
+from dataclasses import dataclass
 from datetime import timedelta
 
 from dataclasses import replace
@@ -88,9 +89,11 @@ def _humanise(text: str, names: dict[str, str]) -> str:
     return text
 
 
-def unfilled_cause(rb: RegionBuild, visit_id: str, sched: dict[str, int], details: list[str]):
-    """Why a visit is unfilled, as ("rules" | "hours" | "weekly_max" | "travel_or_booked", plain
-    sentence). `details` are the nearest carers and what kept them busy (display names)."""
+def unfilled_cause(rb: RegionBuild, visit_id: str, sched: dict[str, int], details: list[str],
+                   days_of: dict[str, set[int]] | None = None):
+    """Why a visit is unfilled, as ("rules" | "hours" | "weekly_max" | "days" | "travel_or_booked",
+    plain sentence). `details` are the nearest carers and what kept them busy (display names);
+    `days_of` is the set of days each carer works in the planned week."""
     p = rb.problem
     vv = replace(p.visit_by_id[visit_id], locked_carers=[])
     need = vv.carers_needed
@@ -108,16 +111,21 @@ def unfilled_cause(rb: RegionBuild, visit_id: str, sched: dict[str, int], detail
     room = [k for k in work if sched.get(k.id, 0) + vv.duration <= k.max_minutes_week]
     if len(room) < need:
         return "weekly_max", "The carers who are working then are at their weekly maximum."
+    if days_of is not None:
+        open_days = [k for k in room if vv.day in days_of.get(k.id, set())
+                     or len(days_of.get(k.id, set())) < k.max_days_week]
+        if len(open_days) < need:
+            return "days", "The carers who could do it have already worked their maximum days this week."
     nearest = f" (nearest: {'; '.join(details[:2])})" if details else ""
     return "travel_or_booked", f"Carers are busy or too far away at this time{nearest}."
 
 
 def _region_report(
-    rb: RegionBuild, week: list[DayResult], cur_week: list[DayResult]
+    rb: RegionBuild, week: list[DayResult], cur_week: list[DayResult], *, improve: bool | None = None
 ) -> tuple[dict, dict, dict]:
     """(contract report, raw engine report, raw current report) for a region."""
     p = rb.problem
-    raw = build_report(p, week, settings_note="")
+    raw = build_report(p, week, settings_note="", improve=improve)
     from .scoring import current_problem
 
     cur_p = current_problem(rb)
@@ -125,6 +133,11 @@ def _region_report(
     names = {**rb.carer_name, **{cid: ref for cid, ref in rb.client_ref.items() if ref}}
 
     sched = {c["id"]: c["scheduled_minutes"] for c in raw["carers"]}
+    days_of: dict[str, set[int]] = {}
+    for dr in week:
+        for cid, stops in dr.routes.items():
+            if stops:
+                days_of.setdefault(cid, set()).add(dr.day)
     carers = []
     for c in raw["carers"]:
         issues = list(c.get("issues", [])) + list(rb.carer_notes.get(c["id"], []))
@@ -137,6 +150,7 @@ def _region_report(
                 "miles": c["miles"],
                 "availability": [{**a, "end": 1440} if a["end"] >= ANY_TIME_END else a for a in c["availability"]],
                 "issues": issues,
+                "expiry_checks": c["expiry_checks"],
                 "travel_mode": c["travel_mode"],
             }
         )
@@ -154,7 +168,7 @@ def _region_report(
         reason, cause = None, None
         details = [_humanise(d, names) for d in v.get("unfilled_detail", [])]
         if not assigned:
-            cause, reason = unfilled_cause(rb, v["id"], sched, details)
+            cause, reason = unfilled_cause(rb, v["id"], sched, details, days_of)
         visits.append(
             {
                 "id": v["id"], "booking_id": None if meta.booking.generated else meta.booking.booking_id, "client_id": v["client_id"],
@@ -169,6 +183,8 @@ def _region_report(
                 "override_suggestions": v.get("override_suggestions", []),
                 "change_class": v.get("change_class"),
                 "new_time_needed": v.get("new_time_needed"),
+                "route_time_required": bool(v.get("route_time_required")),
+                "required_time_reasons": v.get("required_time_reasons", []),
             }
         )
     report = {
@@ -179,6 +195,7 @@ def _region_report(
         "clients": clients,
         "visits": visits,
         "routes": raw["routes"],
+        "handoff_issues": raw.get("handoff_issues", []),
         "current_routes": cur_raw["routes"],
     }
     cur_report = {
@@ -318,8 +335,12 @@ def build_changes(
                     reasons.append("fairer hours")
                 if not reasons:
                     reasons.append("better overall (travel and hours)")
-            else:
+            elif not v.get("route_time_required"):
                 reasons.append("start moves to fit the other changes to this carer's day")
+            if v.get("route_time_required"):
+                primary = 1 if forced or not cur else 0
+                reasons.insert(primary, "start must move to allow " + "; ".join(
+                    v.get("required_time_reasons") or ["the full visit duration and travel between visits"]))
             meta = rb.visit_meta[v["id"]]
             rows.append(
                 {
@@ -390,7 +411,7 @@ def build_result(
     for rb in build.regions:
         _, cw = score_current(rb)
         cur_weeks[rb.name] = cw
-        rep, raw, cur_rep = _region_report(rb, weeks[rb.name], cw)
+        rep, raw, cur_rep = _region_report(rb, weeks[rb.name], cw, improve=improve)
         reports[rb.name] = rep
         raws[rb.name] = raw
         cur_reports[rb.name] = cur_rep
@@ -411,7 +432,7 @@ def build_result(
     if improve:
         changes, time_notes = build_changes(build, reports, weeks, cur_weeks, cur_reports)
 
-    causes = {"rules": 0, "hours": 0, "weekly_max": 0, "travel_or_booked": 0}
+    causes = {"rules": 0, "hours": 0, "weekly_max": 0, "days": 0, "travel_or_booked": 0}
     lost = 0
     cur_full = cur_ok = 0
     for rb in build.regions:
@@ -428,6 +449,7 @@ def build_result(
         "because_rules": causes["rules"],
         "because_hours": causes["hours"],
         "because_weekly_max": causes["weekly_max"],
+        "because_days": causes["days"],
         "because_travel_or_booked": causes["travel_or_booked"],
         "unfilled_but_filled_in_current_rota": lost,
         "current_rota_fully_staffed": cur_full,
@@ -442,6 +464,7 @@ def build_result(
                 f"{causes['rules']} because no carer is allowed (rules or leave), "
                 f"{causes['hours']} because too few carers work at that time, "
                 f"{causes['weekly_max']} because of weekly maximums, "
+                f"{causes['days']} because the carers had reached their maximum days, "
                 f"{causes['travel_or_booked']} because the carers who could do them are busy or too far away. "
                 "See Unallocated bookings."),
         })
@@ -475,6 +498,79 @@ def build_result(
 # --------------------------------------------------------------------------- exports
 # One line per instruction for the coordinator, who copies them into CareLineLive by hand.
 # UTF-8 with BOM (the app adds it), dates dd/mm/yyyy, times HH:MM, plain-English headers.
+@dataclass(frozen=True)
+class ExportFilter:
+    """Which rows the exports keep. None means "no limit on this"; changes_only keeps only the
+    visits whose carer or time changes (improve mode)."""
+
+    teams: frozenset[str] | None = None
+    clients: frozenset[str] | None = None
+    carers: frozenset[str] | None = None
+    days: frozenset[int] | None = None  # 0 = Monday
+    changes_only: bool = False
+
+    @property
+    def active(self) -> bool:
+        return any(x is not None for x in (self.teams, self.clients, self.carers, self.days)) or self.changes_only
+
+
+def _csv_set(raw: str | None) -> set[str]:
+    return {p.strip() for p in (raw or "").split(",") if p.strip()}
+
+
+def parse_export_filter(result: dict, teams: str | None = None, clients: str | None = None,
+                        carers: str | None = None, days: str | None = None,
+                        changes_only: str | None = None) -> ExportFilter:
+    """Build the filter from comma-separated query values (ids and day keys, never names).
+    Values that match nothing in the result are ignored; if none match, that filter is off."""
+    reps = result["teams"]
+    day_index = {d.lower(): i for i, d in enumerate(_DAY)}
+    known_teams = set(reps)
+    known_clients = {c["id"] for r in reps.values() for c in r["clients"]}
+    known_carers = {c["id"] for r in reps.values() for c in r["carers"]}
+    day_set = frozenset(day_index[d] for d in (x.lower() for x in _csv_set(days)) if d in day_index)
+
+    def known(raw, universe):
+        got = frozenset(_csv_set(raw) & universe)
+        return got or None
+
+    return ExportFilter(known(teams, known_teams), known(clients, known_clients), known(carers, known_carers),
+                        day_set or None,
+                        result.get("mode") == "improve" and (changes_only or "").strip().lower() in ("1", "true", "yes"))
+
+
+def _visit_changes(v: dict) -> bool:
+    return set(v["assigned"]) != set(v["current_assigned"]) or (v["start"] is not None and v["start"] != v["preferred_start"])
+
+
+def filter_result(result: dict, f: ExportFilter) -> dict:
+    """A copy of the result holding only the visits the filter keeps (and the changes and time
+    notes for them), so every export function works unchanged. No filter: the result itself."""
+    if not f.active:
+        return result
+    teams, kept = {}, set()
+    for name, rep in result["teams"].items():
+        if f.teams is not None and name not in f.teams:
+            continue
+        visits = []
+        for v in rep["visits"]:
+            if f.clients is not None and v["client_id"] not in f.clients:
+                continue
+            if f.days is not None and v["day"] not in f.days:
+                continue
+            if f.carers is not None and not (f.carers & set(v["assigned"] or v["current_assigned"])):
+                continue
+            if f.changes_only and not _visit_changes(v):
+                continue
+            visits.append(v)
+            if v["booking_id"]:
+                kept.add(v["booking_id"])
+        teams[name] = {**rep, "visits": visits}
+    return {**result, "teams": teams,
+            "changes": [c for c in result["changes"] if c["booking_id"] in kept],
+            "time_notes": [n for n in result["time_notes"] if n["booking_id"] in kept]}
+
+
 CHANGES_COLUMNS = ["Day", "Date", "Give to", "Booked time", "New start", "Client", "Booking type",
                    "Booking ID", "Action", "Currently with", "Required", "Why", "Done"]
 NOTES_COLUMNS = ["Day", "Date", "Booked time", "New start", "Client", "Booking type", "Booking ID",

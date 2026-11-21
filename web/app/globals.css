@@ -115,3 +115,17 @@ svg.lucide {
   z-index: 1;
   background: var(--color-surface);
 }
+
+/* Export screen: the worksheet prints by default; "Print this view" prints only the preview. */
+@media print {
+  body:not([data-print="preview"]) .preview-wrap {
+    display: none !important;
+  }
+  body[data-print="preview"] .not-preview {
+    display: none !important;
+  }
+  body[data-print="preview"] .preview-wrap {
+    box-shadow: none;
+    zoom: 0.8;
+  }
+}

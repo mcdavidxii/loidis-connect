@@ -176,7 +176,7 @@ class RunStore:
                     c.id for c in api.clients if c.ref and c.ref in {r["ref"] for r in rows if r["suspended"]}}
             self._set(run, 0.14, "Building travel times and rules")
             b = build(bookings, api, settings, inp["mode"], inp["change_cost_pence"], inp["locks"], inp.get("continuity"),
-                      sched_info)
+                      sched_info, inp.get("continuity_shares"))
             cost = int(inp["change_cost_pence"])
             inp.clear()  # the uploaded files are no longer needed
 
@@ -241,7 +241,8 @@ class RunStore:
             if kind == "day":
                 days_done += 1
                 shown = min(7, days_done // len(regions) + 1)
-                self._set(run, 0.18 + 0.76 * days_done / total, f"Planning day {shown} of 7")
+                message = "Checking weekly coverage" if days_done == total else f"Planning day {shown} of 7"
+                self._set(run, 0.18 + 0.76 * days_done / total, message)
             else:
                 weeks[regions[idx].name] = payload
         for p in run.procs:

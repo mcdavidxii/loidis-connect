@@ -114,6 +114,7 @@ function suggestCarer(name: string, carers: { id: string; name: string }[]): str
 
 export function UploadStep() {
   const app = useApp();
+  const historyClients = Object.keys(app.learned?.continuity_shares ?? {}).length;
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -204,7 +205,11 @@ export function UploadStep() {
         <DropZone
           id="continuity-file"
           title="Continuity report"
-          hint="xlsx, the 4 weeks before."
+          hint={
+            historyClients > 0
+              ? `Familiar carers come from the bookings history you loaded (${historyClients} clients); the Continuity report is optional.`
+              : "xlsx, the 4 weeks before."
+          }
           accept=".xlsx"
           file={app.continuity}
           onFile={app.setContinuity}

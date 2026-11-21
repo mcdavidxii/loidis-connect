@@ -1,6 +1,12 @@
 import type { AgencySettings, ClientSchedule, RunWarning, SettingsCarer, SettingsFile, SyncResult } from "./types";
 import { DAYS } from "./types";
 import { normaliseRegions } from "./areas";
+import { mergeObservedStartTimes } from "./schedules";
+
+// Used for a carer whose own limits are not set (agency defaults, 2026-11-19). 60 h is above the
+// Working Time Regulations' 48 h average unless the carer has opted out: to confirm. Same values as the service.
+export const DEFAULT_WEEKLY_MAX_HOURS = 60;
+export const DEFAULT_MAX_DAYS_WEEK = 5;
 
 export const DEFAULT_AGENCY: AgencySettings = {
   move_window_minutes: 30,
@@ -35,6 +41,7 @@ export function blankCarer(id: string, name: string, teams: string[]): SettingsC
     working_hours: {},
     available_any_time: true,
     weekly_max_hours: null,
+    max_days_week: null,
     skills: [],
     dbs_expiry: null,
     training_expiry: null,
@@ -91,7 +98,7 @@ export function settingsWarnings(s: SettingsFile, today: string): RunWarning[] {
   if (noMax.length) {
     out.push({
       code: "no_weekly_max",
-      message: `Weekly maximum hours is missing for ${noMax.length} carer(s), so it is not checked for them: ${noMax.map((c) => c.id).join(", ")}.`,
+      message: `Weekly maximum hours is not set for ${noMax.length} carer(s), so the default of ${DEFAULT_WEEKLY_MAX_HOURS} h is used for them: ${noMax.map((c) => c.id).join(", ")}.`,
     });
   }
   const a = s.agency;
@@ -114,6 +121,7 @@ function readSchedules(raw: unknown): SettingsFile["client_schedules"] {
       confirmed: Boolean(v.confirmed),
       learned_from: v.learned_from ?? [],
       updated_at: v.updated_at ?? null,
+      observed_start_times: mergeObservedStartTimes(v.observed_start_times),
       visits: (v.visits ?? []).map((x) => ({
         id: x.id,
         days: x.days ?? [],
@@ -163,7 +171,7 @@ export function mergeSync(s: SettingsFile, sync: SyncResult): SettingsFile {
   const clientIds = new Set(s.clients.map((c) => c.id));
   return {
     ...s,
-    carers: [...s.carers, ...sync.carers.filter((c) => !carerIds.has(c.id)).map((c) => blankCarer(c.id, c.name, c.teams))],
+    carers: [...s.carers, ...sync.carers.filter((c) => !carerIds.has(c.id)).map((c) => ({ ...blankCarer(c.id, c.name, c.teams), active: c.active !== false }))],
     clients: [
       ...s.clients,
       ...sync.clients

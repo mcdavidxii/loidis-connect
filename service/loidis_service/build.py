@@ -21,11 +21,11 @@ from datetime import date, timedelta
 
 from .bookings import Booking, monday_of, short_client_name
 from .cll import ApiCarer, ApiData
-from .continuity import parse_continuity, recent_carers_from_report
+from .continuity import RECENT_SHARE, parse_continuity, recent_carers_from_report
 from .errors import ServiceError
 from .matching import carer_name_sets, match_carers
 from .routing import road_provider
-from .settings_file import DAYS, SettingsFile, norm_name, settings_warnings
+from .settings_file import DAYS, DEFAULT_MAX_DAYS_WEEK, DEFAULT_WEEKLY_MAX_HOURS, SettingsFile, norm_name, settings_warnings
 
 from loidis_rota.models import (  # noqa: E402
     Absence, Block, Carer, Client, Location, Problem, Settings, Visit,
@@ -34,7 +34,6 @@ from loidis_rota.rules import carer_rule_failure, fits_block  # noqa: E402
 from loidis_rota.travel import distance_km, travel_minutes  # noqa: E402
 
 NOT_CHECKED = date.max  # "no expiry known": the rule is not checked, and a warning is raised
-UNLIMITED_MINUTES = 7 * 24 * 60
 FAR_HOME_KM = 100  # a geocoded home this far from every client the carer visits is unusable
 MAX_NAMES_IN_WARNING = 30
 PAD_MAX_MINUTES = 90
@@ -169,6 +168,7 @@ def build(
     locks: dict[str, str],
     continuity: bytes | None,
     schedule_info: dict | None = None,
+    continuity_shares: dict[str, dict[str, float]] | None = None,
 ) -> Build:
     """`schedule_info` is set for a draft made from client schedules (the bookings are generated):
     {"unconfirmed": n, "suspended": n, "clients_with_schedule": {client ids}}."""
@@ -258,11 +258,13 @@ def build(
         return {region_of_team[t.lower()] for t in teams_of(cid) if t.lower() in region_of_team}
 
     candidate_ids = {c.id for c in settings.carers} | set(cur_regions)
-    # A carer with no team (in the settings file or CareLineLive) is left out of planning entirely.
-    # Visits they are on in the current rota become unallocated in the suggested rota.
+    # The Active in planning tick decides who is planned (user, 2026-11-19). A team only places a
+    # carer in a region: a carer with no team (in the settings file or CareLineLive) is placed by
+    # their visits in the current rota, and only left out when there are none to place them by.
     left_out = {
         cid for cid in candidate_ids
-        if not teams_of(cid) and ((sc0 := settings.carer(cid)) is None or sc0.active or cid in cur_regions)
+        if not teams_of(cid) and cid not in cur_regions
+        and ((sc0 := settings.carer(cid)) is None or sc0.active)
     }
     candidate_ids -= left_out
     order_idx = {r: i for i, r in enumerate(region_order)}
@@ -295,8 +297,9 @@ def build(
             1 for bs_ in visits_by_region.values() for b_ in bs_
             if any(matches[n] in left_out for n in b_.carer_names))
         n = len(left_out)
-        msg = (f"{n} carers have no team in CareLineLive, so they were left out of the rota."
-               if n != 1 else "1 carer has no team in CareLineLive, so they were left out of the rota.")
+        msg = (f"{n} carers have no team and no visits this week, so there is no region to plan them in."
+               if n != 1 else "1 carer has no team and no visits this week, so there is no region to plan them in.")
+        msg += " Give them a team in CareLineLive or in Settings."
         if n_visits:
             msg += (f" {n_visits} booking(s) they are on in the current rota are not kept with them: they are "
                     "unallocated in the current rota, and the plan gives them to other carers where it can.")
@@ -330,7 +333,19 @@ def build(
     # ---- continuity ------------------------------------------------------------------------
     client_by_name = {norm_name(b.client_name): b.client_id for b in live if b.client_name}
     report_recent: dict[str, list[str]] | None = None
-    if continuity:
+    # Source order: bookings-history shares, then the Continuity report, then this week's rota.
+    history: dict[str, dict[str, float]] = {}
+    if continuity_shares:
+        known_clients = {b.client_id for b in live}
+        known_carers = {c.id for c in api.carers} | ({c.id for c in settings.carers} if settings else set())
+        history = {
+            cid: {k: v for k, v in row.items() if k in known_carers}
+            for cid, row in continuity_shares.items() if cid in known_clients}
+        history = {cid: row for cid, row in history.items() if row}
+    if history:
+        report_recent = {
+            cid: sorted(k for k, v in row.items() if v >= RECENT_SHARE) for cid, row in history.items()}
+    elif continuity:
         rows = parse_continuity(continuity)
         report_recent, stats = recent_carers_from_report(
             rows, client_by_name, carer_name_sets(api, settings, matches))
@@ -490,7 +505,7 @@ def build(
             if sc and sc.active and not sc.training_expiry:
                 issues.append("Training expiry not set: rule not checked")
             if sc and sc.active and sc.weekly_max_hours is None:
-                issues.append("Weekly maximum not set: rule not checked")
+                issues.append(f"Weekly maximum not set: the default of {DEFAULT_WEEKLY_MAX_HOURS} h is used")
             dbs = sc.dbs_expiry if sc and sc.dbs_expiry else NOT_CHECKED
             tr = sc.training_expiry if sc and sc.training_expiry else NOT_CHECKED
             if not blocks:
@@ -506,9 +521,9 @@ def build(
                     skills=list(sc.skills) if sc else [],
                     gender=ac.gender if ac else "unknown",
                     contracted_minutes_week=0,
-                    max_minutes_week=(
-                        max(0, int(round(sc.weekly_max_hours * 60)) - other_min)
-                        if sc and sc.weekly_max_hours else UNLIMITED_MINUTES),
+                    max_minutes_week=max(0, int(round(
+                        (sc.weekly_max_hours if sc and sc.weekly_max_hours else DEFAULT_WEEKLY_MAX_HOURS) * 60)) - other_min),
+                    max_days_week=(sc.max_days_week if sc and sc.max_days_week else DEFAULT_MAX_DAYS_WEEK),
                     dbs_expiry=dbs, training_expiry=tr, availability=blocks,
                     contract_start_date=sc.contract_start_date if sc else None,
                     contract_finish_date=sc.contract_finish_date if sc else None,
@@ -549,6 +564,7 @@ def build(
                     do_not_send=list(ss.do_not_send) if ss else [],
                     safeguarding_bar=list(ss.safeguarding_bar) if ss else [],
                     recent_carers=recent,
+                    familiarity={k: v for k, v in history.get(cid, {}).items() if k in present},
                 )
             )
         client_settings = {c.id: settings.client(c.id) for c in clients}
@@ -693,6 +709,10 @@ def build(
             notices.append({
                 "code": "clients_suspended",
                 "message": f"{info['suspended']} suspended client(s) were left out of this draft."})
+    if history:
+        notices.append({
+            "code": "continuity_from_history",
+            "message": f"Familiar carers were worked out from the bookings history ({len(history)} clients)."})
     any_ids = sorted(set(any_time_ids))
     if any_ids:
         notices.append({

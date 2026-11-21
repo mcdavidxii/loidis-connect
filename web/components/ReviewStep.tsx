@@ -1,6 +1,6 @@
 "use client";
 
-import { addDays, niceDate } from "@/lib/time";
+import { addDays, hhmm, niceDate } from "@/lib/time";
 import type { Change, DraftCheck, FillCheck, ReportMetrics, RunResult, TimeNote } from "@/lib/types";
 import { plainNotice, plainReason, plainWarning } from "@/lib/warnings";
 import { useApp } from "./AppProvider";
@@ -52,6 +52,7 @@ const CAUSE_TEXT: Record<string, string> = {
   rules: "a carer rule (skills, gender, not allowed, leave)",
   hours: "no carer working then",
   weekly_max: "carers at their weekly maximum",
+  days: "carers at their maximum days a week",
   travel_or_booked: "carers busy or too far away",
 };
 
@@ -61,6 +62,7 @@ function FillCheckText({ fc }: { fc: FillCheck }) {
       ["rules", fc.because_rules],
       ["hours", fc.because_hours],
       ["weekly_max", fc.because_weekly_max],
+      ["days", fc.because_days ?? 0],
       ["travel_or_booked", fc.because_travel_or_booked],
     ] as const
   ).filter(([, n]) => n > 0);
@@ -369,7 +371,7 @@ function DraftCheckPanel({ check }: { check: DraftCheck }) {
             {t.items.length === 0 ? (
               <p className="text-sm text-muted">None.</p>
             ) : (
-              <div className="max-h-[300px] overflow-auto rounded-lg border border-line" tabIndex={0} role="region" aria-label={`${t.title}, scrollable`}>
+              <div className="relative max-h-[300px] overflow-auto rounded-lg border border-line" tabIndex={0} role="region" aria-label={`${t.title}, scrollable`}>
                 <table className={tableCls}>
                   <thead>
                     <tr className="sticky top-0 bg-surface">
@@ -397,6 +399,76 @@ function DraftCheckPanel({ check }: { check: DraftCheck }) {
           </div>
         ))}
       </div>
+    </Section>
+  );
+}
+
+function HandoffIssues({ result }: { result: RunResult }) {
+  const issues = Object.entries(result.teams).flatMap(([team, report]) =>
+    (report.handoff_issues ?? []).map((issue) => {
+      const visits = issue.visit_ids.map((id) => {
+        const visit = report.visits.find((item) => item.id === id);
+        const client = report.clients.find((item) => item.id === visit?.client_id);
+        return visit
+          ? `${client?.display_name || client?.ref || visit.client_id}, ${niceDate(addDays(report.week_start, visit.day))} ${hhmm(visit.start ?? visit.preferred_start)}`
+          : id;
+      });
+      return { ...issue, team, visits, carer: report.carers.find((item) => item.id === issue.carer_id)?.name };
+    }),
+  );
+  if (!issues.length) return null;
+  return (
+    <Section title="Changes need coordinator review">
+      <Notice tone="warn" title="Some bookings need a decision before the changes can be applied">
+        Review the affected bookings and resolve the issues below before using the export to update the rota.
+      </Notice>
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer font-semibold">Show affected bookings</summary>
+        <ul className="mt-2 list-disc space-y-2 pl-6">
+          {issues.map((issue) => (
+            <li key={JSON.stringify([issue.team, issue.visit_ids, issue.carer_id, issue.reason])}>
+              <strong>{issue.visits.join(" and ")}</strong>{issue.carer ? ` · ${issue.carer}` : ""} · {issue.team}<br />
+              {issue.reason}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </Section>
+  );
+}
+
+function ExpiryVerification({ result }: { result: RunResult }) {
+  const affected = Object.entries(result.teams).flatMap(([team, report]) =>
+    report.visits.flatMap((visit) => visit.assigned.flatMap((id) => {
+      const carer = report.carers.find((c) => c.id === id);
+      const checks = carer?.expiry_checks;
+      const missing = checks ? [!checks.dbs && "DBS", !checks.training && "training"].filter(Boolean).join(" and ") : "";
+      if (!missing) return [];
+      const client = report.clients.find((c) => c.id === visit.client_id);
+      return [{ key: `${team}:${visit.id}:${id}`, team, carer: carer!.name,
+        client: client?.display_name || client?.ref || visit.client_id,
+        date: niceDate(addDays(report.week_start, visit.day)),
+        start: hhmm(visit.start ?? visit.preferred_start), missing }];
+    })),
+  );
+  if (!affected.length) return null;
+  return (
+    <Section title="Expiry checks need verification">
+      <Notice tone="warn" title={`${affected.length} suggested assignment${affected.length === 1 ? "" : "s"} with missing expiry checks`}>
+        DBS or training expiry dates are missing, so those rules were not checked for the assignments below. Verify the records and update Settings before approving these suggestions.
+      </Notice>
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer font-semibold">Show affected assignments</summary>
+        <ScrollBox count={affected.length} label="Assignments with missing expiry checks">
+          <table className={tableCls}>
+            <thead><tr>{["Team", "Date", "Start", "Client", "Suggested carer", "Not checked"].map((heading) => <th key={heading} scope="col" className={thCls}>{heading}</th>)}</tr></thead>
+            <tbody>{affected.map((row) => <tr key={row.key}>
+              <td className={tdCls}>{row.team}</td><td className={tdCls}>{row.date}</td><td className={tdCls}>{row.start}</td>
+              <td className={tdCls}>{row.client}</td><td className={tdCls}>{row.carer}</td><td className={tdCls}>{row.missing} expiry</td>
+            </tr>)}</tbody>
+          </table>
+        </ScrollBox>
+      </details>
     </Section>
   );
 }
@@ -462,7 +534,9 @@ export function ReviewStep() {
         </details>
       )}
 
+      <HandoffIssues result={result} />
       <Overview result={result} />
+      <ExpiryVerification result={result} />
 
       <Section title="Roster">
         <Roster reports={result.teams} changes={result.changes} />

@@ -1,8 +1,8 @@
 # Database design (draft)
 
 Status: **proposed 2026-11-18, for review.** Replaces "No database for now" in
-[`MVP.md`](MVP.md) once agreed; see [`DECISIONS.md`](DECISIONS.md). Nothing here is built
-yet. This is general guidance, not legal advice.
+[`MVP.md`](MVP.md) once agreed; see [`DECISIONS.md`](DECISIONS.md). B2 (made-up data) is
+built in `service/`, see "Build order" and "How to run it locally"; nothing uses it yet. This is general guidance, not legal advice.
 
 ## Why now
 
@@ -162,7 +162,7 @@ A nightly job deletes what is past its period and records counts (not names) in
 
 ## Build order
 
-1. **B2, made-up data only:** schema and migrations (Alembic), PostgreSQL in a local
+1. **B2, made-up data only (built 2026-11-18, local; see "How to run it locally"):** schema and migrations (Alembic), PostgreSQL in a local
    container for development, data access in the Python service, audit log with its
    permissions, role checks, retention job, and tests for all of it. Import an existing
    settings file into the tables, and export it back, so nothing is lost in the move.
@@ -172,6 +172,34 @@ A nightly job deletes what is past its period and records counts (not names) in
 
 The trial with Roster Plans keeps using today's upload, run and download flow until B3
 is done, so it does not wait for the database.
+
+## How to run it locally
+
+Everything is in `service/`; commands in [`service/README.md`](../service/README.md).
+
+- `docker compose up -d db` starts PostgreSQL 16 on **127.0.0.1:5433** with the named volume
+  `loidis_pgdata` (in Docker Desktop's disk, not in the repo or OneDrive). Passwords come from
+  `service/.env` (git-ignored; placeholders in `service/.env.example`).
+- `python -m alembic upgrade head` (as the owner role) creates the tables, the `loidis_app` role
+  (no UPDATE or DELETE on `audit_log`) and the read-only `loidis_audit_reader` role.
+- Tests use a separate throwaway PostgreSQL (`docker-compose.test.yml`, 127.0.0.1:5434, in memory) and
+  skip if it is not running.
+
+**B2 progress** (all with tests on made-up data; nothing wired into the web app or the run flow):
+- [x] Local PostgreSQL in Docker, Alembic migration, SQLAlchemy Core (no ORM)
+- [x] Tables from "Tables" above (see the notes below for the differences)
+- [x] Audit log: insert-only role, rejecting trigger, `audit.record` (field names only)
+- [x] Roles and `require(user, permission)`; safeguarding bars manager-only
+- [x] Settings file (version 2) in and out of the tables, lossless
+- [x] Retention function (26-week placeholders); counts only, in `sync_run`
+- [ ] Nightly scheduling of the retention job; login, two-factor and wiring roles into the API
+- [ ] Data access for bookings, runs, suggestions and feedback (tables exist, no code yet)
+
+**Where the build differs from the table list:** keys are text (CareLineLive IDs; the made-up data
+uses IDs like `K001`); `client_schedule` holds a client's schedule header and `schedule_slot` one
+row per visit (days as a list); `carer_settings` carries the contract start and finish dates the
+settings file holds, so `carer_contract` stays for the later sync; gender is not stored (the
+settings file has none); `engine_run` keeps a hash of the settings used, not a copy.
 
 ## Open questions
 

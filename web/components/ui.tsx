@@ -273,7 +273,7 @@ export function ScrollBox({
   return (
     <div>
       <div
-        className={`scrollbox ${long && !all ? "max-h-[400px] overflow-auto" : ""}`}
+        className={`scrollbox relative ${long && !all ? "max-h-[400px] overflow-auto" : ""}`}
         {...(long && !all ? { tabIndex: 0, role: "region", "aria-label": `${label}, scrollable` } : {})}
       >
         {children}

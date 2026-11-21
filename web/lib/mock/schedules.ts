@@ -8,6 +8,7 @@ import { addDays, hhmm, toMins } from "../time";
 import { DAYS, type DraftCheck, type DraftCheckItem, type LearnResult, type OneOffVisit, type ScheduleFlag, type ScheduleVisit, type SettingsFile } from "../types";
 import { getAgency, isoDate, type FakeVisit } from "./agency";
 import { clientDisplayName } from "./engine";
+import { mergeObservedStartTimes } from "../schedules";
 
 const nameOf = (id: string): { client_ref: string; display_name?: string } => {
   const c = getAgency().clients.find((x) => x.id === id);
@@ -191,7 +192,8 @@ export async function learnFromFiles(files: File[], clientList: File | null, set
       .sort((x, y) => x.start.localeCompare(y.start))
       .map((v, i) => ({ ...v, id: `${clientId}-v${i + 1}` }));
     if (visits.length) {
-      schedules[clientId] = { client_ref: refOf.get(clientId) ?? nameOf(clientId).client_ref, display_name: nameOf(clientId).display_name, confirmed: false, learned_from: weeks, updated_at: now, visits };
+      const observed_start_times = mergeObservedStartTimes(list.map((o) => ({ day: o.day, booking_type: o.type, start: o.start, weeks: [o.monday] })));
+      schedules[clientId] = { client_ref: refOf.get(clientId) ?? nameOf(clientId).client_ref, display_name: nameOf(clientId).display_name, confirmed: false, learned_from: weeks, updated_at: now, visits, observed_start_times };
     }
   }
 
