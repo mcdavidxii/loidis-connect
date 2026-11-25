@@ -7,15 +7,30 @@ import { mergeObservedStartTimes } from "./schedules";
 // Working Time Regulations' 48 h average unless the carer has opted out: to confirm. Same values as the service.
 export const DEFAULT_WEEKLY_MAX_HOURS = 60;
 export const DEFAULT_MAX_DAYS_WEEK = 5;
+export const MAX_SUGGESTED_DAYS_WEEK = 6; // the most a suggestion from booking history proposes
+
+// Time-move cost choices (docs/DECISIONS.md, 2026-11-23). Pence per minute a visit is moved off its
+// booked start. "Keep the time" is high so a visit moves only when nothing else fills it;
+// "Balance" lets a move pay for itself in saved travel. Measured on the 23-29 Nov week.
+export const MOVE_COST_BALANCE = 15;
+export const MOVE_COST_KEEP_TIME = 60;
+export type MoveCostChoice = "keep_time" | "balance" | "custom";
+export function moveCostChoice(pencePerMin: number): MoveCostChoice {
+  return pencePerMin === MOVE_COST_KEEP_TIME ? "keep_time" : pencePerMin === MOVE_COST_BALANCE ? "balance" : "custom";
+}
 
 export const DEFAULT_AGENCY: AgencySettings = {
   move_window_minutes: 30,
-  move_cost_pence_per_min: 15,
+  move_cost_pence_per_min: 60, // "Keep the time" (MOVE_COST_KEEP_TIME); measured 2026-11-23
   continuity_weight_pence: 1000,
   hours_balance: "equal_share_within_team",
   search_seconds_per_day: 10,
   change_cost_pence: 1000,
   arrival_tolerance_minutes: 15,
+  late_arrival_minutes: 0, // off by default (fill, then times, then carers); 5, 10 or 15 lets a back-to-back visit start late; never time-critical visits
+  working_days_mode: "preferred", // saved days are a preference; "fixed" plans on saved days only
+  off_pattern_day_pence: 1500, // cost of a carer working a day outside their saved days (DEFAULT_OFF_PATTERN_DAY_PENCE)
+  time_step_minutes: 1, // exact minutes by default (fill first); 15 = quarter-hour, costs some fill
   pay_pence_per_hour: null,
   mileage_pence_per_mile: null,
   travel_time_paid: null,

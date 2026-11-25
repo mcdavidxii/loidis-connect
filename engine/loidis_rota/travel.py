@@ -11,11 +11,11 @@ import math
 
 from .models import Location
 
-ROAD_FACTOR = 1.35  # roads are longer than straight lines
+ROAD_FACTOR = 1.40  # roads are longer than straight lines (calibrated 2026-11-23 against CareLineLive's booked mileage, 16-22 Nov)
 
 # (speed in km/h, fixed overhead in minutes)
 MODES = {
-    "car": (28.0, 3),
+    "car": (33.0, 1),  # calibrated 2026-11-23: CareLineLive's booked travel implies ~33 km/h and no per-trip overhead
     "bus": (14.0, 8),
     "foot": (4.5, 0),
 }

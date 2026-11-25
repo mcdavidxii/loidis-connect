@@ -34,7 +34,7 @@ def _unfilled_detail(problem: Problem, day: DayResult, visit: Visit, limit: int 
                 f"{carer.id} busy {hhmm(st.start)}–{hhmm(st.end)} with {other.client_id}"
             )
         else:
-            out.append(f"{carer.id} free but cannot reach in time between other visits")
+            out.append(f"{carer.id} has no overlapping visit in this time window (travel to or from their other visits may rule them out)")
     return out
 
 
@@ -85,6 +85,10 @@ def build_report(problem: Problem, week: list[DayResult], settings_note: str = "
         }
         assigned = item["assigned"]
         item["time_changed"] = bool(assigned) and day.starts.get(v.id) != v.start
+        # a small late start (1..late_arrival_minutes after the booked start) is a late arrival, not
+        # a retime: the booked time stays, the carer arrives late. Never for time-critical visits.
+        late = (day.starts.get(v.id) or v.start) - v.start
+        item["_late"] = bool(assigned) and v.window > 0 and 1 <= late <= s.late_arrival_minutes
         if v.current_carers:
             item["current_carers"] = list(v.current_carers)
             item["carer_changed"] = bool(assigned) and set(assigned) != set(v.current_carers)
@@ -113,7 +117,9 @@ def build_report(problem: Problem, week: list[DayResult], settings_note: str = "
             if (item.get("carer_changed") and v.current_carers) or not v.current_carers:
                 # replaces a current carer, or fills a visit the coordinator left unallocated
                 item["change_class"] = "carer"
-                item["new_time_needed"] = abs(item["start"] - v.start) > tol
+                item["new_time_needed"] = abs(item["start"] - v.start) > tol and not item["_late"]
+            elif item["_late"]:
+                item["change_class"] = "late_arrival"
             elif item["time_changed"]:
                 if abs(item["start"] - v.start) <= tol:
                     item["change_class"] = "time_within_tolerance"
@@ -135,6 +141,10 @@ def build_report(problem: Problem, week: list[DayResult], settings_note: str = "
             )
             return item["start"] if needed else item["preferred_start"]
 
+        def arrival(item):
+            """When the carer actually arrives: a planned late arrival is later than the booked time."""
+            return item["start"] if item["_late"] else handoff_start(item)
+
         def conflicts():
             """Constraints on the schedule a coordinator gets after required edits only."""
             failures = []
@@ -144,7 +154,7 @@ def build_report(problem: Problem, week: list[DayResult], settings_note: str = "
                     blocks = carer.blocks_on(res.day)
                     for index, stop in enumerate(stops):
                         item = by_id[stop.visit_id]
-                        start = handoff_start(item)
+                        start = arrival(item)
                         # Routes flatten availability blocks; each block starts/ends at home.
                         # Keep the solved block, rather than silently moving a booking across
                         # an unavailable interval when suppressing its time edit.
@@ -172,7 +182,7 @@ def build_report(problem: Problem, week: list[DayResult], settings_note: str = "
                             # Different shifts each return to home; availability checks
                             # above check both home legs, rather than a direct route edge.
                             continue
-                        if handoff_start(left) + left["duration"] + following.travel_before > handoff_start(right):
+                        if arrival(left) + left["duration"] + following.travel_before > arrival(right):
                             failures.append(([left, right], "full visit duration and travel between visits", cid, res.day))
                     if res.day > 0 and stops:
                         previous = week[res.day - 1].routes.get(cid, [])
@@ -218,6 +228,7 @@ def build_report(problem: Problem, week: list[DayResult], settings_note: str = "
                     if item["start"] == handoff_start(item):
                         continue
                     item["route_time_required"] = True
+                    item["_late"] = False  # the start must be entered after all
                     item.setdefault("required_time_reasons", []).append(reason)
                     if item["change_class"] == "carer":
                         item["new_time_needed"] = True
@@ -242,6 +253,8 @@ def build_report(problem: Problem, week: list[DayResult], settings_note: str = "
                                            "reason": "current allocation remains until reviewed"})
 
     handoff_issues = handoff_issues if improve else []
+    for item in visits_out:
+        item["late_minutes"] = item["start"] - item["preferred_start"] if item.pop("_late") else 0
 
     # --- per carer -----------------------------------------------------------------------
     routes_out: dict[str, dict[str, list]] = {}

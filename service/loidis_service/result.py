@@ -19,6 +19,7 @@ from loidis_rota.rules import carer_rule_failure, fits_block
 from loidis_rota.solver import DayResult
 
 from .build import ANY_TIME_END, Build, RegionBuild
+from .coverage import coverage_check, fall_back_to_validated
 from .csvutil import to_csv
 from .scoring import feasible_current, score_current
 
@@ -89,11 +90,78 @@ def _humanise(text: str, names: dict[str, str]) -> str:
     return text
 
 
+def _starts_to_try(p, carers, vv, stops_of) -> list[int]:
+    """Start times worth testing for a visit: the ends of other visits (with and without the
+    travel on from them), the starts of the next ones less this visit's length, the working
+    block edges, and the window edges. Anything else is no better than one of these."""
+    client = p.client_by_id[vv.client_id].location
+    cand = {vv.earliest, vv.latest}
+    for k in carers:
+        for b in k.blocks_on(vv.day):
+            cand.update((b.start, b.end - vv.duration))
+        for st in stops_of(k):
+            other = p.client_by_id[p.visit_by_id[st.visit_id].client_id].location
+            cand.update((st.end, st.end + p.travel.minutes(other, client, k.travel_mode),
+                         st.start - vv.duration,
+                         st.start - vv.duration - p.travel.minutes(client, other, k.travel_mode)))
+    return sorted(s for s in cand if vv.earliest <= s <= vv.latest)
+
+
+def _free_at(p, k, vv, s: int, stops, *, travel: bool) -> bool:
+    """Can carer k do visit vv starting at s, between their planned stops (sorted by start)?
+    With travel False only overlaps count (even zero travel would not help); with travel True the
+    journey from the previous visit and on to the next must also fit."""
+    if not any(b.start <= s and s + vv.duration <= b.end for b in k.blocks_on(vv.day)):
+        return False
+    end = s + vv.duration
+    prev = nxt = None
+    for st in stops:
+        if st.start < end and st.end > s:
+            return False
+        if st.end <= s:
+            prev = st
+        elif st.start >= end and nxt is None:
+            nxt = st
+    if travel:
+        here = p.client_by_id[vv.client_id].location
+
+        def where(st):
+            return p.client_by_id[p.visit_by_id[st.visit_id].client_id].location
+
+        if prev is not None and s < prev.end + p.travel.minutes(where(prev), here, k.travel_mode):
+            return False
+        if nxt is not None and end + p.travel.minutes(here, where(nxt), k.travel_mode) > nxt.start:
+            return False
+    return True
+
+
+def _reach(p, vv, carers, week) -> tuple[bool, bool, int]:
+    """(some start works with zero travel, some start works with travel, most carers free at
+    one start with zero travel), for `need` carers at once; routes come from the planned week."""
+    day = week[vv.day] if week is not None else None
+    stops = {k.id: sorted(day.routes.get(k.id, []), key=lambda st: st.start) if day else [] for k in carers}
+    need = vv.carers_needed
+    zero_ok = travel_ok = False
+    most_zero = 0
+    for s in _starts_to_try(p, carers, vv, lambda k: stops[k.id]):
+        free = [k for k in carers if _free_at(p, k, vv, s, stops[k.id], travel=False)]
+        most_zero = max(most_zero, len(free))
+        if len(free) >= need:
+            zero_ok = True
+            if sum(_free_at(p, k, vv, s, stops[k.id], travel=True) for k in free) >= need:
+                travel_ok = True
+                break
+    return zero_ok, travel_ok, most_zero
+
+
 def unfilled_cause(rb: RegionBuild, visit_id: str, sched: dict[str, int], details: list[str],
-                   days_of: dict[str, set[int]] | None = None):
-    """Why a visit is unfilled, as ("rules" | "hours" | "weekly_max" | "days" | "travel_or_booked",
-    plain sentence). `details` are the nearest carers and what kept them busy (display names);
-    `days_of` is the set of days each carer works in the planned week."""
+                   days_of: dict[str, set[int]] | None = None, *, improve: bool = False,
+                   week: list[DayResult] | None = None):
+    """Why a visit is unfilled, as ("rules" | "hours" | "weekly_max" | "days" | "busy" | "travel" |
+    "travel_or_booked", plain sentence), tested in that order. `details` are the nearest carers
+    and what kept them busy (display names); `days_of` is the set of days each carer works in the
+    planned week; `week` is the planned week, whose routes show who is busy or cannot reach it.
+    "travel_or_booked" is only the fallback, when neither busy nor travel can be shown."""
     p = rb.problem
     vv = replace(p.visit_by_id[visit_id], locked_carers=[])
     need = vv.carers_needed
@@ -108,15 +176,27 @@ def unfilled_cause(rb: RegionBuild, visit_id: str, sched: dict[str, int], detail
         if not work:
             return "hours", "No carer is working then."
         return "hours", f"Only {len(work)} carer(s) working then; this visit needs {need}."
-    room = [k for k in work if sched.get(k.id, 0) + vv.duration <= k.max_minutes_week]
+    room = [k for k in work if sched.get(k.id, 0) + p.counted_minutes(vv) <= k.max_minutes_week]
     if len(room) < need:
         return "weekly_max", "The carers who are working then are at their weekly maximum."
-    if days_of is not None:
-        open_days = [k for k in room if vv.day in days_of.get(k.id, set())
-                     or len(days_of.get(k.id, set())) < k.max_days_week]
-        if len(open_days) < need:
-            return "days", "The carers who could do it have already worked their maximum days this week."
+    # carers with no visit that day who have already reached their maximum days: a day off for them
+    capped = [k for k in room if days_of is not None and vv.day not in days_of.get(k.id, set())
+              and len(days_of.get(k.id, set())) >= k.max_days_week]
+    open_ = [k for k in room if k not in capped]
+    zero_ok, travel_ok, most_zero = _reach(p, vv, open_, week)
+    if capped and not travel_ok and _reach(p, vv, room, week)[1]:
+        return "days", (f"{len(capped)} carer(s) who could do it are on a day off because they have "
+                        "reached their maximum days this week.")
+    if not travel_ok:
+        if not zero_ok:
+            if len(open_) == 1:
+                return "busy", "The only carer who could do it is busy with other visits at this time."
+            return "busy", f"All {len(open_)} carers who could do it are busy with other visits at this time."
+        return "travel", (f"{most_zero} carer(s) are free at this time but cannot reach it in time "
+                          "between their other visits (travel).")
     nearest = f" (nearest: {'; '.join(details[:2])})" if details else ""
+    if improve:
+        return "travel_or_booked", f"The search did not find a route for this visit{nearest}."
     return "travel_or_booked", f"Carers are busy or too far away at this time{nearest}."
 
 
@@ -168,7 +248,7 @@ def _region_report(
         reason, cause = None, None
         details = [_humanise(d, names) for d in v.get("unfilled_detail", [])]
         if not assigned:
-            cause, reason = unfilled_cause(rb, v["id"], sched, details, days_of)
+            cause, reason = unfilled_cause(rb, v["id"], sched, details, days_of, improve=bool(improve), week=week)
         visits.append(
             {
                 "id": v["id"], "booking_id": None if meta.booking.generated else meta.booking.booking_id, "client_id": v["client_id"],
@@ -185,6 +265,7 @@ def _region_report(
                 "new_time_needed": v.get("new_time_needed"),
                 "route_time_required": bool(v.get("route_time_required")),
                 "required_time_reasons": v.get("required_time_reasons", []),
+                "late_minutes": int(v.get("late_minutes") or 0),
             }
         )
     report = {
@@ -358,23 +439,30 @@ def build_changes(
             )
         for v in rep["visits"]:
             cls = _change_class(v, tolerance)
-            if cls not in ("time_note", "time_within_tolerance") or v["start"] is None:
+            late = int(v.get("late_minutes") or 0)
+            if late:
+                # a planned late arrival (also when the carer changes): listed, never a retime
+                cls = "late_arrival"
+            if cls not in ("time_note", "time_within_tolerance", "late_arrival") or v["start"] is None:
                 continue
             meta = rb.visit_meta[v["id"]]
             shift = v["start"] - v["preferred_start"]
             how = f"{abs(shift)} min {'later' if shift > 0 else 'earlier'}"
-            reason = (
-                f"Same carer; {how} to fit the travel time. Check the gap."
-                if cls == "time_note"
-                else f"Same carer; {how}, within the {tolerance} min arrival tolerance. No change needed."
-            )
+            if cls == "late_arrival":
+                reason = (f"Arrives {late} min late (back-to-back from the previous visit). "
+                          "The booked time stays; no edit needed.")
+            elif cls == "time_note":
+                reason = f"Same carer; {how} to fit the travel time. Check the gap."
+            else:
+                reason = f"Same carer; {how}, within the {tolerance} min arrival tolerance. No change needed."
+
             notes.append(
                 {
                     "booking_id": v["booking_id"], "client_ref": refs.get(v["client_id"], ""),
                     "date": meta.booking.day.isoformat(),
                     "carer": " + ".join(names.get(k, k) for k in v["assigned"]),
                     "booked_start": clock(v["preferred_start"]), "new_start": clock(v["start"]),
-                    "kind": cls, "reason": reason,
+                    "kind": cls, "reason": reason, "late_minutes": late,
                     "_sort": (meta.booking.day.isoformat(), v["preferred_start"], v["booking_id"]),
                 }
             )
@@ -396,14 +484,100 @@ def change_summary(changes: list[dict], notes: list[dict]) -> dict:
         "new_time_needed": sum(1 for c in changes if c["new_time_needed"]),
         "time_notes": sum(1 for n in notes if n["kind"] == "time_note"),
         "time_within_tolerance": sum(1 for n in notes if n["kind"] == "time_within_tolerance"),
+        "late_arrivals": sum(1 for n in notes if n["kind"] == "late_arrival"),
+    }
+
+
+def late_arrival_summary(build: Build, reports: dict[str, dict]) -> dict:
+    """The planned late arrivals (a visit starting 1 to late_arrival_minutes after its booked start,
+    back-to-back travel): how many, the longest, and per carer-day. Counts, names and dates only."""
+    rbs = {rb.name: rb for rb in build.regions}
+    per_day: dict[tuple[str, int, str], list[int]] = {}
+    total = longest = 0
+    for region, rep in reports.items():
+        names = rbs[region].carer_name
+        for v in rep["visits"]:
+            late = int(v.get("late_minutes") or 0)
+            if not late:
+                continue
+            total += 1
+            longest = max(longest, late)
+            for cid in v["assigned"]:
+                per_day.setdefault((names.get(cid, cid), v["day"], rep["week_start"]), []).append(late)
+    from datetime import date
+
+    carer_days = [
+        {"carer": who, "date": (date.fromisoformat(week) + timedelta(days=day)).isoformat(),
+         "late_arrivals": len(mins), "total_minutes": sum(mins), "max_minutes": max(mins)}
+        for (who, day, week), mins in per_day.items()
+    ]
+    carer_days.sort(key=lambda c: (c["date"], c["carer"].lower()))
+    return {
+        "allowed_minutes": int(getattr(build.regions[0].problem.settings, "late_arrival_minutes", 0) or 0),
+        "total": total,
+        "max_minutes": longest,
+        "carer_days": len(carer_days),
+        "max_per_carer_day": max((c["late_arrivals"] for c in carer_days), default=0),
+        "max_minutes_per_carer_day": max((c["total_minutes"] for c in carer_days), default=0),
+        "by_carer_day": carer_days,
     }
 
 
 # --------------------------------------------------------------------------- the result
+def off_grid_notice(build: Build, weeks: dict[str, list[DayResult]]) -> dict | None:
+    """One notice counting the visits the engine gave a time off the time steps so they could be
+    covered (no names)."""
+    n = sum(len(day.off_grid) for wk in weeks.values() for day in wk)
+    if not n:
+        return None
+    step = int(getattr(build.regions[0].problem.settings, "time_step_minutes", 1) or 1)
+    return {
+        "code": "off_grid_times",
+        "message": (
+            f"{n} visit{' uses' if n == 1 else 's use'} a time off the {step}-minute "
+            f"steps so {'it' if n == 1 else 'they'} could be covered."),
+    }
+
+
+OVER_48_MINUTES = 48 * 60
+
+
+def working_days_summary(build: Build, weeks: dict[str, list[DayResult]]) -> dict:
+    """Carer-days planned outside the carer's saved working days (preferred mode) and carers
+    planned over 48 care hours in the week. Carer ids, days and counts only. Hours are summed
+    across regions (a carer can work in two); a carer-day counts once even across regions."""
+    off_days: dict[str, set[int]] = {}
+    minutes: dict[str, int] = {}
+    for rb in build.regions:
+        p = rb.problem
+        for dr in weeks[rb.name]:
+            for cid, stops in dr.routes.items():
+                if not stops:
+                    continue
+                minutes[cid] = minutes.get(cid, 0) + sum(p.counted_minutes(p.visit_by_id[st.visit_id]) for st in stops)
+                blocks = p.carer_by_id[cid].blocks_on(dr.day)
+                if blocks and all(b.off_pattern for b in blocks):
+                    off_days.setdefault(cid, set()).add(dr.day)
+    return {
+        "mode": getattr(build, "working_days_mode", "preferred"),
+        "off_pattern_carer_days": sum(len(d) for d in off_days.values()),
+        "off_pattern_carers": [{"carer_id": cid, "days": sorted(d)} for cid, d in sorted(off_days.items())],
+        "carers_over_48_hours": [
+            {"carer_id": cid, "hours": round(m / 60, 1)} for cid, m in sorted(minutes.items()) if m > OVER_48_MINUTES],
+    }
+
+
 def build_result(
-    build: Build, weeks: dict[str, list[DayResult]], change_cost_pence: int
+    build: Build, weeks: dict[str, list[DayResult]], change_cost_pence: int,
+    *, validated_weeks: dict[str, list[DayResult]] | None = None, excluded_bookings=(),
 ) -> dict:
     improve = build.mode == "improve"
+    fallback_warnings: list[dict] = []
+    fell_back: set[str] = set()
+    if validated_weeks:
+        planned = weeks
+        weeks, fallback_warnings = fall_back_to_validated(build, weeks, validated_weeks)
+        fell_back = {name for name in weeks if weeks[name] is not planned[name]}
     reports: dict[str, dict] = {}
     raws: dict[str, dict] = {}
     cur_reports: dict[str, dict] = {}
@@ -431,8 +605,12 @@ def build_result(
     time_notes: list[dict] = []
     if improve:
         changes, time_notes = build_changes(build, reports, weeks, cur_weeks, cur_reports)
+    coverage = (
+        coverage_check(build, weeks, validated_weeks, cur_weeks, excluded_bookings, fell_back)
+        if validated_weeks is not None else None
+    )
 
-    causes = {"rules": 0, "hours": 0, "weekly_max": 0, "days": 0, "travel_or_booked": 0}
+    causes = {"rules": 0, "hours": 0, "weekly_max": 0, "days": 0, "busy": 0, "travel": 0, "travel_or_booked": 0}
     lost = 0
     cur_full = cur_ok = 0
     for rb in build.regions:
@@ -440,23 +618,34 @@ def build_result(
             if v["unfilled_cause"]:
                 causes[v["unfilled_cause"]] += 1
                 lost += len(rb.current.get(v["id"], [])) >= v["carers_needed"]
-        cp, cw = score_current(rb)
-        f, k = feasible_current(rb, cp, cw)
-        cur_full += f
-        cur_ok += k
+        if coverage is None:
+            cp, cw = score_current(rb)
+            f, k = feasible_current(rb, cp, cw)
+            cur_full += f
+            cur_ok += k
+    if coverage is not None:
+        cur_full = coverage["originally_covered"]
+        cur_ok = coverage["protected_covered"]
+        lost = sum(not item["covered_in_improve"] for item in coverage["bookings"])
     fill_check = {
         "unfilled": sum(causes.values()),
         "because_rules": causes["rules"],
         "because_hours": causes["hours"],
         "because_weekly_max": causes["weekly_max"],
         "because_days": causes["days"],
+        "because_busy": causes["busy"],
+        "because_travel": causes["travel"],
         "because_travel_or_booked": causes["travel_or_booked"],
         "unfilled_but_filled_in_current_rota": lost,
         "current_rota_fully_staffed": cur_full,
         "current_rota_feasible": cur_ok,
     }
-    warnings = list(build.warnings)
+    warnings = list(build.warnings) + fallback_warnings
     if fill_check["unfilled"] > 0:
+        route_reason = (
+            "because the search did not find a route" if coverage is not None
+            else "for another reason (busy or too far away, not shown more precisely)"
+        )
         warnings.append({
             "code": "unallocated",
             "message": (
@@ -465,10 +654,20 @@ def build_result(
                 f"{causes['hours']} because too few carers work at that time, "
                 f"{causes['weekly_max']} because of weekly maximums, "
                 f"{causes['days']} because the carers had reached their maximum days, "
-                f"{causes['travel_or_booked']} because the carers who could do them are busy or too far away. "
+                f"{causes['busy']} because every carer who could do them is busy with other visits, "
+                f"{causes['travel']} because carers are free but cannot reach them in time (travel), "
+                f"{causes['travel_or_booked']} {route_reason}. "
                 "See Unallocated bookings."),
         })
-    if cur_full > cur_ok:
+    if coverage is not None and coverage["needs_review"]:
+        warnings.append({
+            "code": "starting_coverage_review",
+            "message": (
+                f"{coverage['needs_review']} fully staffed booking(s) need review against the "
+                "starting rota. See Starting rota coverage for the booking list and reasons."
+            ),
+        })
+    elif cur_full > cur_ok:
         warnings.append({
             "code": "current_rota_not_feasible",
             "message": (
@@ -478,7 +677,28 @@ def build_result(
                 f"cannot be planned as they are, so only {cur_ok} of the current rota's fills are comparable "
                 f"(fill_check). {lost} bookings are filled in the current rota but not in this plan."),
         })
-    return {
+    working_days = working_days_summary(build, weeks)
+    if working_days["off_pattern_carer_days"]:
+        warnings.append({
+            "code": "off_pattern_days",
+            "message": (
+                f"{working_days['off_pattern_carer_days']} carer-day(s) across {len(working_days['off_pattern_carers'])} "
+                "carer(s) are planned outside the carers' saved working days (saved days are a preference). "
+                "Check the days with the carers before publishing."),
+        })
+    if working_days["carers_over_48_hours"]:
+        n_over = len(working_days["carers_over_48_hours"])
+        warnings.append({
+            "code": "over_48_hours",
+            "message": (
+                f"{n_over} carer(s) are planned for more than 48 care hours in the week. This needs an opt-out "
+                "check (Working Time Regulations) before publishing; the weekly maximum in Settings still applies."),
+        })
+    notices = list(build.notices)
+    notice = off_grid_notice(build, weeks)
+    if notice:
+        notices.append(notice)
+    result = {
         "mode": build.mode,
         "change_cost_pence": change_cost_pence if improve else None,
         "teams": reports,
@@ -487,12 +707,17 @@ def build_result(
         "change_summary": change_summary(changes, time_notes) if improve else None,
         "fill_check": fill_check,
         "time_notes": time_notes,
+        "late_arrivals": late_arrival_summary(build, reports),
         "arrival_tolerance_minutes": int(getattr(build.regions[0].problem.settings, "arrival_tolerance_minutes", 0) or 0),
         "warnings": warnings,
-        "notices": list(build.notices),
+        "working_days": working_days,
+        "notices": notices,
         "draft": build.draft,
         "draft_check": None,
     }
+    if coverage is not None:
+        result["coverage_check"] = coverage
+    return result
 
 
 # --------------------------------------------------------------------------- exports
@@ -635,7 +860,12 @@ def notes_csv(result: dict) -> str:
         it = idx[n["booking_id"]]
         v = it["v"]
         shift = abs(_mins(n["new_start"]) - _mins(n["booked_start"]))
-        note = f"within {tol} min – no edit needed" if n["kind"] == "time_within_tolerance" else "Short gap – check travel"
+        if n["kind"] == "late_arrival":
+            note = f"arrives {n['late_minutes']} min late – no edit needed"
+        elif n["kind"] == "time_within_tolerance":
+            note = f"within {tol} min – no edit needed"
+        else:
+            note = "Short gap – check travel"
         rows.append((n["date"], n["carer"].lower(), v["preferred_start"], [
             _day(n["date"]), _uk(n["date"]), _booked(v), n["new_start"], it["client"], v["booking_type"],
             n["booking_id"], n["carer"], n["reason"], shift, note, ""]))
@@ -674,6 +904,8 @@ def allocation_csv(result: dict) -> str:
             else:
                 compared = "Changed from " + "; ".join(cur)
             new_start = clock(planned) if planned != booked else ""
+            if v.get("late_minutes"):
+                compared += f"; arrives {v['late_minutes']} min late"
             for k in assigned:
                 other = "; ".join(x for x in assigned if x != k)
                 rows.append((iso, 1, k.lower(), booked, base + [k, clock(booked), clock(booked + v["duration"]),
@@ -705,10 +937,14 @@ def entry_csv(result: dict, view: str) -> str:
             cur = [names.get(k, k) for k in v["current_assigned"]]
             client = clients.get(v["client_id"], "")
             changed = bool(v["assigned"]) and set(v["assigned"]) != set(v["current_assigned"])
-            new_start = clock(v["start"]) if v["assigned"] and v["start"] != booked else ""
+            late = int(v.get("late_minutes") or 0)
+            # a late arrival is not typed in: the booked time stays
+            new_start = clock(v["start"]) if v["assigned"] and v["start"] != booked and not late else ""
+            change = ("Change" if changed else "") + ("; " if changed and late else "") + (
+                f"Arrives {late} min late" if late else "")
             cells = [client, _day(iso), _uk(iso), clock(booked), new_start, v["duration"], v["booking_type"],
                      v["booking_id"] or NOT_GENERATED, "; ".join(cur) or "Unallocated",
-                     "; ".join(assigned) or "No carer found", "Change" if changed else "", ""]
+                     "; ".join(assigned) or "No carer found", change, ""]
             if view == "client":
                 rows.append((client.lower(), iso, booked, v["booking_id"] or "", cells))
             elif assigned:

@@ -1,12 +1,14 @@
 """Runs: kept in memory only, one worker thread per run, one search process per region.
 
 Nothing is written to disk. A run (its uploaded files and its result) is deleted by
-`DELETE /runs/{id}`, when it is older than RUN_TTL_MINUTES, and on shutdown. Logs name the
-run ID, counts, timings and status only.
+`DELETE /runs/{id}`, when it is older than RUN_TTL_MINUTES, and on shutdown. Run logs
+hold the short run ID, aggregate counts, timings, settings fingerprint and travel modes.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import multiprocessing as mp
 import queue as queue_mod
@@ -178,21 +180,52 @@ class RunStore:
             b = build(bookings, api, settings, inp["mode"], inp["change_cost_pence"], inp["locks"], inp.get("continuity"),
                       sched_info, inp.get("continuity_shares"))
             cost = int(inp["change_cost_pence"])
+            effective_settings = (settings or SettingsFile()).to_dict()
+            effective_settings.pop("saved_at", None)
+            settings_fingerprint = hashlib.sha256(
+                json.dumps(effective_settings, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            travel_modes = {
+                region.name: "road_with_estimates" if getattr(region.routing, "used", False) else "estimate"
+                for region in b.regions
+            }
+            excluded_covered = []
+            if b.mode == "improve":
+                planned_ids = {vid for region in b.regions for vid in region.visit_meta}
+                excluded_covered = [
+                    booking for booking in bookings
+                    if not booking.cancelled and booking.booking_id not in planned_ids
+                    and len(set(booking.carer_names)) >= booking.expected
+                ]
             inp.clear()  # the uploaded files are no longer needed
 
-            weeks = self._search(run, b)
-            if weeks is None:
+            searched = self._search(run, b)
+            if searched is None:
                 return  # cancelled
+            weeks, validated_weeks = searched
             self._set(run, 0.96, "Checking the result")
-            result = build_result(b, weeks, cost)
+            result = build_result(b, weeks, cost, validated_weeks=validated_weeks or None,
+                                  excluded_bookings=excluded_covered)
             result["draft_check"] = draft_check
+            unfilled_reasons = {
+                field.removeprefix("because_"): count for field, count in result["fill_check"].items()
+                if field.startswith("because_")
+            }
+            result["run_record"] = {
+                "settings_fingerprint": settings_fingerprint,
+                "travel_modes": travel_modes,
+                "unfilled_reasons": unfilled_reasons,
+                "search_seconds_per_day": b.seconds_per_day,
+            }
             if run.cancel.is_set():
                 return
             run.result = result
             run.status, run.progress, run.message = "done", 1.0, "Done"
             log.info(
-                "run %s done in %.1fs visits=%d changes=%d warnings=%d", run.id[:8], time.time() - t0,
+                "run %s done in %.1fs visits=%d changes=%d warnings=%d settings=%s travel=%s unfilled=%s",
+                run.id[:8], time.time() - t0,
                 result["comparison"]["engine"]["visits"], len(result["changes"]), len(result["warnings"]),
+                settings_fingerprint, sorted(travel_modes.values()), unfilled_reasons,
             )
         except ServiceError as e:
             self._fail(run, e.message, f"ServiceError({e.status})")
@@ -214,7 +247,10 @@ class RunStore:
         ctx = mp.get_context("spawn")
         q = ctx.Queue()
         for i, rb in enumerate(regions):
-            p = ctx.Process(target=solve_region, args=(i, rb.problem, b.seconds_per_day, q), daemon=True)
+            p = ctx.Process(
+                target=solve_region, args=(i, rb.problem, b.seconds_per_day, q, b.mode == "improve"),
+                daemon=True,
+            )
             p.start()
             run.procs.append(p)  # only started processes are listed, so a DELETE can always stop them
             if run.cancel.is_set():
@@ -225,7 +261,8 @@ class RunStore:
         total = 7 * len(regions)
         days_done = 0
         weeks: dict[str, list] = {}
-        self._set(run, 0.18, f"Planning {regions[0].name}, day 1 of 7" if len(regions) == 1 else "Planning day 1 of 7")
+        validated_weeks: dict[str, list] = {}
+        self._set(run, 0.18, "Validating the starting rota" if b.mode == "improve" else "Planning day 1 of 7")
         while len(weeks) < len(regions):
             if run.cancel.is_set():
                 self._discard_procs(run)
@@ -241,11 +278,19 @@ class RunStore:
             if kind == "day":
                 days_done += 1
                 shown = min(7, days_done // len(regions) + 1)
-                message = "Checking weekly coverage" if days_done == total else f"Planning day {shown} of 7"
+                if days_done == total:
+                    message = "Checking weekly coverage"
+                elif b.mode == "improve":
+                    message = f"Validating and improving day {shown} of 7"
+                else:
+                    message = f"Planning day {shown} of 7"
                 self._set(run, 0.18 + 0.76 * days_done / total, message)
             else:
-                weeks[regions[idx].name] = payload
+                week, baseline = payload
+                weeks[regions[idx].name] = week
+                if baseline is not None:
+                    validated_weeks[regions[idx].name] = baseline
         for p in run.procs:
             p.join(timeout=10)
         run.procs.clear()
-        return weeks
+        return weeks, validated_weeks

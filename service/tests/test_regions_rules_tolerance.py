@@ -5,10 +5,13 @@ import csv
 import io
 import json
 
+import pytest
+
 from loidis_service import fake_data
 from loidis_service.bookings import KNOWN_COLUMNS, parse_bookings
 from loidis_service.build import build
 from loidis_service.cll import fetch_api_data
+from loidis_service.errors import ServiceError
 from loidis_service.result import _not_allowed, contract_metrics
 from loidis_service.settings_file import SettingsFile
 
@@ -68,6 +71,7 @@ def test_cross_region_carer_is_home_plus_guest(files):
         assert not [x for x in home.availability if x.day == 2]
         assert any(x.day == 0 for x in home.availability)
         assert home.max_minutes_week == 35 * 60 - minutes
+        assert home.max_days_week == (4 if mode == "improve" else 5)
         # guest (Weymouth): only blocks around their own visits, no share of hours, visits locked to them
         assert guest.contracted_minutes_week == 0
         assert {x.day for x in guest.availability} == {2}
@@ -144,6 +148,23 @@ def test_arrival_tolerance_default_and_setting(files):
     assert b2.regions[0].problem.settings.arrival_tolerance_minutes == 25
     assert not any(w["code"] == "arrival_tolerance_default" for w in b2.warnings)
     assert SettingsFile.from_json(s2.to_json()).agency["arrival_tolerance_minutes"] == 25
+
+
+def test_time_step_default_setting_and_validation(files):
+    rows = parse_bookings(files["bookings"])[0]
+    d = json.loads(files["settings"])
+    d["agency"].pop("time_step_minutes", None)
+    s = SettingsFile.from_dict(d)
+    assert s.agency["time_step_minutes"] == 1  # a file saved before the setting existed: exact minutes (fill first)
+    assert build(rows, fetch_api_data(), s, "improve", 1000, {}, None).regions[0].problem.settings.time_step_minutes == 1
+    d["agency"]["time_step_minutes"] = 5
+    s5 = SettingsFile.from_dict(d)
+    assert build(rows, fetch_api_data(), s5, "improve", 1000, {}, None).regions[0].problem.settings.time_step_minutes == 5
+    assert SettingsFile.from_json(s5.to_json()).agency["time_step_minutes"] == 5
+    for bad in (7, 0, "15", True):
+        d["agency"]["time_step_minutes"] = bad
+        with pytest.raises(ServiceError):
+            SettingsFile.from_dict(d)
 
 
 def test_outside_hours_visits_with_current_carers_are_locked(files):

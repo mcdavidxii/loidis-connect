@@ -66,7 +66,13 @@ published.** Prototype code: [`../engine/`](../engine/).
 ### Two modes
 
 - **New rota** (no `current_carers`, or `change_pence_per_visit` 0): plans the week from scratch.
-- **Improve my rota** (`current_carers` set from the coordinator's allocation and `change_pence_per_visit` above 0): starts from the current allocation and changes a carer only when the saving in travel, hours balance or continuity beats the change cost. The report adds per visit `current_carers`, `carer_changed`, `time_changed` and a `change_reason` hint (`fills_unallocated`, `replaces_current`), and the metrics `visits_carer_changed`, `visits_time_changed_only` and `visits_unchanged`.
+- **Improve my rota** validates a starting plan using the coordinator's assigned carers,
+  the permitted visit windows and the normal route and weekly constraints. It reserves
+  scarce capacity and tries day repairs, prioritising days with double-up gaps. It keeps
+  every booking already covered by the feasible plan, and at the same coverage prefers
+  fewer changes to carers or booked starts followed by lower travel cost among the alternatives found. The
+  validation and repair search is time-bounded. Review shows all previously covered
+  bookings and which were validated with a repair or left for a decision.
 
 ### Change classes (Improve my rota)
 
@@ -76,6 +82,7 @@ Each visit with carers gets a `change_class`:
 - `time_with_change`: same carers, start shifted beyond the tolerance, and a carer on it gains or loses another visit that day (must be applied too).
 - `time_note`: same carers, shifted beyond the tolerance, carer-day untouched (only fits the travel model).
 - `time_within_tolerance`: same carers, shifted by no more than the tolerance (a note).
+- `late_arrival`: same carers, starting 1 to `late_arrival_minutes` after the booked start (back-to-back travel); listed for approval, never a time edit, even beyond the tolerance. Priced in the solver at `late_pence_per_min` (default 15) up to the allowance and the full `shift_pence_per_min` beyond it; never for time-critical visits.
 - `unchanged`.
 
 Metrics: `changes_to_apply` = `carer` + `time_with_change`; also `time_notes`, `time_within_tolerance` and `carer_changes_new_time`.

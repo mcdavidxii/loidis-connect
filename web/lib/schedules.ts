@@ -263,7 +263,7 @@ export function mergeSameVisits(schedule: ClientSchedule): ClientSchedule {
   const byKey = new Map<string, ScheduleVisit>();
   const out: ScheduleVisit[] = [];
   for (const v of schedule.visits) {
-    const k = [v.start, v.duration_min, v.booking_type, v.carers_needed, v.repeat, v.fortnight_anchor ?? ""].join("|");
+    const k = [v.start, v.duration_min, v.booking_type, v.carers_needed, v.repeat, v.fortnight_anchor ?? "", v.suggested_start ?? "", v.suggested_reason ?? ""].join("|");
     const first = byKey.get(k);
     if (!first) {
       const copy = { ...v, days: [...v.days] };
@@ -284,8 +284,10 @@ export function planClashFixes(params: {
   links?: CarerLink[];
   clients: SettingsClient[];
   nameOf?: (id: string) => string;
+  timeStep?: number; // minutes; the agency's time step (default 5)
 }): ClashFix[] {
   const { flags, schedules, links = [], clients } = params;
+  const step = Math.max(1, params.timeStep ?? 5);
   const nameOf = params.nameOf ?? ((id: string) => clients.find((c) => c.id === id)?.ref ?? "the other client");
   const critical = (clientId: string, type: string) => !!clients.find((c) => c.id === clientId)?.time_critical_booking_types?.includes(type);
   const find = (clientId: string, day: DayKey, start: string | undefined, type: string | undefined): ScheduleVisit | undefined =>
@@ -332,13 +334,13 @@ export function planClashFixes(params: {
     const secondCrit = critical(second.clientId, second.visit.booking_type);
     let mover = second;
     let keeper = first;
-    // Round to whole 5 minutes in the safe direction (later up, earlier down), so the gap is never shorter.
-    let to = Math.ceil((first.end + p.allowance) / 5) * 5;
+    // Round to the time step (default 5 minutes) in the safe direction (later up, earlier down), so the gap is never shorter.
+    let to = Math.ceil((first.end + p.allowance) / step) * step;
     let reason = `starts after ${nameOf(first.clientId)}'s ${first.visit.booking_type} ends at ${fromMin(first.end)}, plus ${p.allowance} min to get there`;
     if (secondCrit) {
       mover = first;
       keeper = second;
-      to = Math.floor((second.start - p.allowance - first.visit.duration_min) / 5) * 5;
+      to = Math.floor((second.start - p.allowance - first.visit.duration_min) / step) * step;
       reason = `ends ${p.allowance} min before ${nameOf(second.clientId)}'s time-critical ${second.visit.booking_type}`;
     }
     if (secondCrit && firstCrit) {
@@ -374,6 +376,46 @@ export function planClashFixes(params: {
     });
   }
   return fixes;
+}
+
+// ---------- Restore usual times ----------
+
+export const PREVIOUS_TIME_REASON = "Previous saved time (may have been a clash fix)";
+
+export interface RestoreCandidate {
+  clientId: string;
+  visitId: string;
+  day: DayKey;
+  booking_type: string;
+  duration_min: number;
+  current: string; // the visit's start now
+  observed: string; // the most frequent observed start for that weekday and booking type
+  observedWeeks: number;
+  diffMin: number; // observed minus current (negative: the observed time is earlier)
+}
+
+// Visit-days whose start is not among the observed starts for that weekday and booking type. Proposes the most
+// frequent observed start (ties: the one seen in the most recent week). Visit-days with no observed history for that
+// weekday and type are left out - there is nothing to restore to.
+export function restoreCandidates(schedules: Record<string, ClientSchedule | undefined>): RestoreCandidate[] {
+  const out: RestoreCandidate[] = [];
+  for (const [clientId, schedule] of Object.entries(schedules)) {
+    if (!schedule) continue;
+    const history = mergeObservedStartTimes(schedule.observed_start_times);
+    for (const v of schedule.visits) {
+      for (const day of v.days) {
+        const seen = history.filter((h) => h.day === day && h.booking_type === v.booking_type);
+        if (seen.length === 0 || seen.some((h) => h.start === v.start)) continue;
+        const latest = (h: ObservedStartTime) => h.weeks.reduce((m, w) => (w > m ? w : m), "");
+        const best = [...seen].sort((x, y) => y.weeks.length - x.weeks.length || (latest(y) > latest(x) ? 1 : latest(y) < latest(x) ? -1 : 0))[0];
+        out.push({
+          clientId, visitId: v.id, day, booking_type: v.booking_type, duration_min: v.duration_min,
+          current: v.start, observed: best.start, observedWeeks: best.weeks.length, diffMin: toMin(best.start) - toMin(v.start),
+        });
+      }
+    }
+  }
+  return out.sort((a, b) => a.clientId.localeCompare(b.clientId) || DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || a.current.localeCompare(b.current));
 }
 
 export { DAYS };

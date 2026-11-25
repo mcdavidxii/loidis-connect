@@ -314,7 +314,7 @@ function NotesBlock({ rows }: { rows: NoteRow[] }) {
                 <CopyId id={r.bookingId} />
               </td>
               <td className={tdCls}>
-                <Badge tone={r.kind === "time_note" ? "warn" : "neutral"}>{r.kind === "time_note" ? "Short gap, check travel" : "Small time change"}</Badge>{" "}
+                <Badge tone={r.kind === "time_note" ? "warn" : "neutral"}>{r.kind === "time_note" ? "Short gap, check travel" : r.kind === "late_arrival" ? "Arrives late" : "Small time change"}</Badge>{" "}
                 <span className="text-xs text-muted">{plainReason(r.note)}</span>
               </td>
             </tr>

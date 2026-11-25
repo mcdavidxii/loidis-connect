@@ -57,6 +57,15 @@ export interface AgencySettings {
   search_seconds_per_day: number;
   change_cost_pence: number;
   arrival_tolerance_minutes: number;
+  // A back-to-back visit may start up to this many minutes after its booked start (0, 5, 10 or 15; default 10),
+  // costed below moving it; never for time-critical visits. Every late arrival is listed on the plan.
+  late_arrival_minutes?: number;
+  // A moved visit starts on a multiple of this many minutes (1, 5, 10, 15 or 30); booked times stay as booked.
+  time_step_minutes: number;
+  // "preferred" (default): a carer may be planned on any day except leave and outside contract dates, at
+  // `off_pattern_day_pence` for each day outside their saved working days; "fixed": saved days only.
+  working_days_mode?: "preferred" | "fixed";
+  off_pattern_day_pence?: number;
   // Planning area -> the teams planned in it, for example {"Weymouth": ["Weymouth", "Dorchester"]}.
   // Set by the service; shown read-only. Older files map team -> area (a string); the web app
   // converts those when it reads the file.
@@ -82,6 +91,9 @@ export interface ScheduleVisit {
   carers_needed: number;
   repeat: "weekly" | "fortnightly";
   fortnight_anchor: string | null; // a Monday (YYYY-MM-DD) of a week the visit happens, for "fortnightly"
+  // A proposed alternative time (e.g. a clash fix). `start` stays the usual time; drafts use `start`.
+  suggested_start?: string | null; // "HH:MM"
+  suggested_reason?: string | null;
 }
 
 export interface ObservedStartTime {
@@ -166,6 +178,7 @@ export interface CarerWeekdays {
   weeks_worked: number;
   weekday_weeks: Partial<Record<DayKey, number>>;
   avg_hours_per_week_worked: number;
+  max_days_in_a_week?: number; // most distinct days worked in any one supplied week; absent from an older service
 }
 
 // Per client seen in the bookings: ISO Mondays and a count only.
@@ -182,6 +195,22 @@ export interface VisitEvidence {
   weeks_expected: number;
 }
 
+// Which rule qualified a learned visit: "recent" = only the last-4-weeks rule (new in the last 4 weeks).
+export interface VisitRule {
+  rule: "recent" | "long-run";
+  recent_weeks_seen: number | null;
+}
+
+// A visit regular over the long run but absent from all of the last 4 weeks: not planned, for the coordinator to check.
+export interface PossiblyEndedItem {
+  day: DayKey;
+  booking_type: string;
+  start: string;
+  repeat: "weekly" | "fortnightly";
+  last_seen_week: string; // ISO Monday
+  weeks_seen: number;
+}
+
 export interface LearnResult {
   weeks: string[]; // Mondays covered
   carer_weekdays?: CarerWeekdays[]; // absent from an older service
@@ -192,6 +221,9 @@ export interface LearnResult {
   one_offs: OneOffVisit[];
   client_activity?: ClientActivity[]; // absent from an older service
   visit_evidence?: Record<string, Record<string, VisitEvidence>>; // client id -> visit id; absent from an older service
+  visit_rules?: Record<string, Record<string, VisitRule>>; // client id -> visit id; absent from an older service
+  possibly_ended?: Record<string, { client_ref: string; display_name: string; items: PossiblyEndedItem[] }>; // client id
+  notes?: string[]; // e.g. fewer than 4 weeks supplied, so the recent-weeks rule was not used
   flags: ScheduleFlag[];
   carer_links?: CarerLink[]; // absent from an older service
   counts?: Record<string, number>;
@@ -258,8 +290,9 @@ export interface ReportVisit {
   moved: boolean; // carer(s) or time differ from the current rota
   locked: boolean;
   lock_reason: string | null;
-  unfilled_cause?: "rules" | "hours" | "weekly_max" | "days" | "travel_or_booked" | null;
-  change_class?: "carer" | "time_with_change" | "time_note" | "time_within_tolerance" | "unchanged" | null;
+  unfilled_cause?: "rules" | "hours" | "weekly_max" | "days" | "busy" | "travel" | "travel_or_booked" | null;
+  change_class?: "carer" | "time_with_change" | "time_note" | "time_within_tolerance" | "late_arrival" | "unchanged" | null;
+  late_minutes?: number; // planned to start this many minutes after the booked start (back-to-back travel)
   unfilled_reason: string | null;
   unfilled_detail: string[];
 }
@@ -314,7 +347,8 @@ export interface TimeNote {
   carer: string;
   booked_start: string;
   new_start: string;
-  kind: "time_note" | "time_within_tolerance";
+  kind: "time_note" | "time_within_tolerance" | "late_arrival";
+  late_minutes?: number;
   within_tolerance?: boolean;
   reason: string;
 }
@@ -325,7 +359,9 @@ export interface FillCheck {
   because_hours: number;
   because_weekly_max: number;
   because_days?: number;
-  because_travel_or_booked: number;
+  because_busy?: number; // every carer who could do it is busy with other visits then
+  because_travel?: number; // carers are free then but cannot reach it in time (travel)
+  because_travel_or_booked: number; // fallback: neither of the two above could be shown
   unfilled_but_filled_in_current_rota: number;
   current_rota_fully_staffed: number;
   current_rota_feasible: number;
@@ -339,6 +375,17 @@ export interface ChangeSummary {
   new_time_needed: number;
   time_notes: number;
   time_within_tolerance: number;
+  late_arrivals?: number;
+}
+
+export interface LateArrivalSummary {
+  allowed_minutes: number;
+  total: number;
+  max_minutes: number;
+  carer_days: number;
+  max_per_carer_day: number;
+  max_minutes_per_carer_day: number;
+  by_carer_day: { carer: string; date: string; late_arrivals: number; total_minutes: number; max_minutes: number }[];
 }
 
 export interface RunWarning {
@@ -367,9 +414,126 @@ export interface DraftCheck {
   summary: string;
 }
 
+// Suggested schedule changes from one real week's bookings (POST /schedules/suggestions). Ids, times and counts only.
+export interface SuggestedVisit {
+  key: string;
+  id?: string; // only on a new client's schedule
+  days: DayKey[];
+  start: string; // "HH:MM", as booked
+  duration_min: number;
+  booking_type: string;
+  carers_needed: number;
+  bookings: number;
+  dates: string[];
+  crosses_midnight: boolean;
+}
+
+export interface SuggestedCarers {
+  key: string;
+  visit_id: string;
+  days: DayKey[]; // the weekdays of the real week that need more carers
+  carers_needed: number; // what the schedule says now
+  expected_carers: number; // what the bookings need
+  bookings: number;
+  dates: string[];
+  all_days: boolean; // covers every day of that visit
+}
+
+export interface ClientSuggestions {
+  client_id: string;
+  client_ref: string;
+  has_schedule: boolean;
+  schedule_confirmed: boolean;
+  add_visits: SuggestedVisit[];
+  set_carers: SuggestedCarers[];
+  create_schedule: { bookings: number; visits: SuggestedVisit[] } | null;
+}
+
+export interface ScheduleSuggestions {
+  week_start: string;
+  move_window_minutes: number;
+  counts: {
+    bookings: number; matched: number; not_in_schedule: number; clients: number; clients_with_suggestions: number;
+    add_visits: number; set_carers: number; no_schedule_clients: number; overnight_visits: number;
+  };
+  by_booking_type: Record<string, number>;
+  clients: ClientSuggestions[];
+  notes: string[];
+}
+
 export interface RunNotice {
   code: string;
   message: string;
+}
+
+export interface PreflightResult {
+  week_start: string;
+  disclaimer: string;
+  summary: {
+    visits: number; assigned_carers: number; issues: number; affected_carers: number;
+    working_days_mode?: "preferred" | "fixed";
+    carer_days_off_pattern?: number; // booked carer-days outside saved working days (preferred mode)
+    over_48_hours?: number; // booked carers over 48 h (a warning, not a block)
+    over_48_hours_carers?: string[]; // carer ids
+  };
+  carers: {
+    name: string;
+    carer_id: string | null;
+    booked_hours: number;
+    booked_days: DayKey[];
+    booked_by_day?: { date: string; day: DayKey; hours: number }[];
+    saved_days_off: DayKey[];
+    weekly_max_hours: number | null;
+    max_days_week: number | null;
+    off_pattern_days?: DayKey[];
+    over_48_hours?: boolean;
+    issues: { code: string; day?: DayKey; date?: string; start?: string; duration_min?: number; branch?: string }[];
+  }[];
+  branches: {
+    branch: string;
+    day: DayKey;
+    date: string;
+    booked_carers: string[];
+    eligible_carers: string[];
+    booked_hours: number;
+    eligible_hours: number;
+  }[];
+}
+
+export interface CoverageCheck {
+  originally_covered: number;
+  as_booked: number;
+  with_repair: number;
+  needs_review: number;
+  protected_covered: number;
+  recovered_gaps: number;
+  common_travel: {
+    label?: string; // "Travel on the same bookings (estimated route over shared visits)"
+    visits: number;
+    current_hours: number;
+    improve_hours: number;
+    current_miles: number;
+    improve_miles: number;
+  };
+  /** Improve only: what gap recovery did each day. Days where it was not attempted are omitted. */
+  recovery_by_day?: { region: string; day: number; date: string; status: string }[];
+  bookings: {
+    booking_id: string;
+    date: string;
+    branch: string;
+    booked_start: string;
+    validated_start: string | null;
+    status: "as_booked" | "with_repair" | "needs_review";
+    reason: string;
+    covered_in_improve: boolean;
+  }[];
+}
+
+export interface RunRecord {
+  settings_fingerprint: string;
+  travel_modes: Record<string, "road_with_estimates" | "estimate">;
+  unfilled_reasons: Record<string, number>;
+  search_seconds_per_day: number;
 }
 
 export interface RunResult {
@@ -382,9 +546,19 @@ export interface RunResult {
   comparison: Comparison;
   changes: Change[];
   time_notes: TimeNote[];
+  late_arrivals?: LateArrivalSummary;
   arrival_tolerance_minutes?: number;
   change_summary?: ChangeSummary | null;
   fill_check?: FillCheck | null;
+  coverage_check?: CoverageCheck;
+  // Preferred working days: carer-days planned outside the saved days, and carers over 48 care hours (ids only)
+  working_days?: {
+    mode: "preferred" | "fixed";
+    off_pattern_carer_days: number;
+    off_pattern_carers: { carer_id: string; days: number[] }[]; // days: 0 = Monday
+    carers_over_48_hours: { carer_id: string; hours: number }[];
+  };
+  run_record?: RunRecord;
   warnings: RunWarning[];
 }
 

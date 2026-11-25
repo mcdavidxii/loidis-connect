@@ -1,7 +1,7 @@
 // Browser-side client for the engine API. Requests go to /api/engine/..., which is the
 // mock or a proxy to the real service (see app/api/engine/[...path]/route.ts).
 
-import type { LearnResult, RunState, SettingsFile, SyncResult } from "./types";
+import type { LearnResult, PreflightResult, RunState, ScheduleSuggestions, SettingsFile, SyncResult } from "./types";
 import { settingsToJson } from "./settings";
 
 const BASE = "/api/engine";
@@ -49,7 +49,17 @@ export async function learnSchedules(input: { bookings: File[]; clientList?: Fil
   const res = await fetch(`${BASE}/schedules/learn`, { method: "POST", body: form });
   if (!res.ok) return fail(res);
   const body = await res.json();
-  return { weeks: body.weeks ?? [], schedules: body.schedules ?? {}, one_offs: body.one_offs ?? [], flags: body.flags ?? [], counts: body.counts, carer_links: body.carer_links, carer_weekdays: body.carer_weekdays, carer_weekdays_unmatched: body.carer_weekdays_unmatched, continuity_shares: body.continuity_shares, client_activity: body.client_activity, visit_evidence: body.visit_evidence };
+  return { weeks: body.weeks ?? [], schedules: body.schedules ?? {}, one_offs: body.one_offs ?? [], flags: body.flags ?? [], counts: body.counts, carer_links: body.carer_links, carer_weekdays: body.carer_weekdays, carer_weekdays_unmatched: body.carer_weekdays_unmatched, continuity_shares: body.continuity_shares, client_activity: body.client_activity, visit_evidence: body.visit_evidence, visit_rules: body.visit_rules, possibly_ended: body.possibly_ended, notes: body.notes };
+}
+
+// Compares one real week's bookings with the saved schedules and returns suggestions. Nothing is applied or stored.
+export async function suggestScheduleChanges(bookings: File, settings: SettingsFile): Promise<ScheduleSuggestions> {
+  const form = new FormData();
+  form.set("bookings", bookings);
+  form.set("settings", new File([settingsToJson(settings)], "settings.json", { type: "application/json" }));
+  const res = await fetch(`${BASE}/schedules/suggestions`, { method: "POST", body: form });
+  if (!res.ok) return fail(res);
+  return res.json();
 }
 
 export interface StartRunInput {
@@ -64,6 +74,15 @@ export interface StartRunInput {
   mode: "new" | "improve";
   changeCostPence: number;
   locks: Record<string, string>; // booking_id -> carer id
+}
+
+export async function preflightRun(bookings: File, settings: SettingsFile, signal?: AbortSignal): Promise<PreflightResult> {
+  const form = new FormData();
+  form.set("bookings", bookings);
+  form.set("settings", new File([settingsToJson(settings)], "settings.json", { type: "application/json" }));
+  const res = await fetch(`${BASE}/runs/preflight`, { method: "POST", body: form, signal });
+  if (!res.ok) return fail(res);
+  return res.json();
 }
 
 export async function startRun(input: StartRunInput): Promise<string> {

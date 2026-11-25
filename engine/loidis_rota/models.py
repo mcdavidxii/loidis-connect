@@ -41,6 +41,9 @@ class Block:
     day: int
     start: int
     end: int
+    # True: the carer is not usually available this day (planned on it only because working days
+    # are a preference); the solver charges Settings.off_pattern_day_pence for using the block.
+    off_pattern: bool = False
 
 
 @dataclass
@@ -124,6 +127,16 @@ class Settings:
     # pence per minute a visit starts away from its booked (preferred) start; 0 = moving
     # inside the visit's window is free
     shift_pence_per_min: int = 0
+    # a moved visit may only start on a multiple of this many minutes past midnight (the booked
+    # start is always allowed, even off the grid); 1 = any minute (the old behaviour)
+    time_step_minutes: int = 1
+    # a visit may start up to this many minutes after its booked start at the cheaper
+    # late_pence_per_min (back-to-back travel); never for time-critical visits (window 0) and the
+    # visit keeps its full duration. Beyond the allowance a later start costs the full
+    # shift_pence_per_min. 0 = off (the old behaviour). Only has an effect when shift_pence_per_min
+    # is above late_pence_per_min.
+    late_arrival_minutes: int = 0
+    late_pence_per_min: int = 15
     # improve mode: pence charged per carer slot filled by someone not in the visit's
     # current_carers; 0 = ignore the current allocation (plan from scratch)
     change_pence_per_visit: int = 0
@@ -131,6 +144,13 @@ class Settings:
     # and whose start moves by at most this many minutes is a note, not a change to apply;
     # 0 = any shift counts. Placeholder to confirm with the coordinator / contracts.
     arrival_tolerance_minutes: int = 0
+    # pence charged when a carer works a day outside their usual days (a Block with off_pattern);
+    # 0 = no preference. Set by the service from the agency setting.
+    off_pattern_day_pence: int = 0
+    # pence per day already worked this week, charged for using a carer who has a days limit
+    # (max_days_week below 7) on another day: spreads days over carers so late-week days are not
+    # all spent early. 0 = off.
+    day_spread_pence: int = 0
     unfilled_penalty: int = 10_000_000
 
 

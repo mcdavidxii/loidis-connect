@@ -122,7 +122,7 @@ def test_endpoints_take_the_options(client, two_runs):
     cid = res["teams"][team]["clients"][0]["id"]
     assert len(rows_of(client.get(f"{base}/allocation.csv", params={"clients": cid}))) >= 1
     only_changed = rows_of(client.get(f"{base}/entry-by-client.csv", params={"changes_only": "1"}))
-    assert 1 < len(only_changed) < len(full) and all(r[10] == "Change" or r[10] == "" for r in only_changed[1:])
+    assert 1 < len(only_changed) < len(full) and all(r[10] in ("Change", "") or "Arrives" in r[10] for r in only_changed[1:])
     # unknown values: today's output
     assert rows_of(client.get(f"{base}/changes.csv", params={"teams": "Nowhere"})) == rows_of(client.get(f"{base}/changes.csv"))
     assert len(rows_of(client.get(f"{base}/notes.csv", params={"days": "tue"}))) >= 1

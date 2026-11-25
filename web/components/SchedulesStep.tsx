@@ -3,10 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSample, learnSchedules } from "@/lib/api";
 import { clientNamesFromCsv, resolveClientNames, summariseBookings, type BookingsInfo, type ClientNameEvidence } from "@/lib/csv";
-import { CLASH_GAP_MIN, DAY_SHORT, blankVisit, clashStillOpen, emptySchedule, endTime, fromMin, lengthText, mergeObservedStartTimes, mergeSameVisits, mondayOf, newVisitId, nextFortnightDates, planClashFixes, shiftedStartTimes, switchedWeek, timeConflicts, toMin, totalVisitsPerWeek, visitsOnDay, type ClashFix, type ProposedTime } from "@/lib/schedules";
+import { CLASH_GAP_MIN, DAY_SHORT, blankVisit, clashStillOpen, emptySchedule, endTime, fromMin, lengthText, mergeObservedStartTimes, mergeSameVisits, mondayOf, newVisitId, nextFortnightDates, planClashFixes, restoreCandidates, PREVIOUS_TIME_REASON, shiftedStartTimes, switchedWeek, timeConflicts, toMin, totalVisitsPerWeek, visitsOnDay, type ClashFix, type ProposedTime, type RestoreCandidate } from "@/lib/schedules";
 import { niceDate } from "@/lib/time";
 import { DAYS, DAY_LABELS, type CarerLink, type ClientSchedule, type DayKey, type ObservedStartTime, type ScheduleFlag, type ScheduleVisit } from "@/lib/types";
 import { useApp } from "./AppProvider";
+import { ScheduleSuggestionsPanel } from "./ScheduleSuggestions";
 import { IconAdd, IconClose, IconCheck, IconDelete, IconDemo, IconDoubleUp, IconChanged, IconRefresh, IconSearch, IconUpload, IconWarning } from "./icons";
 import { TYPES, typeKey, typeStyle } from "./rosterShared";
 import { Avatar, Badge, Button, Notice, PageHeader, Section, Segmented, inputCls } from "./ui";
@@ -69,6 +70,9 @@ interface VisitEdit {
   day: DayKey;
   start: string;
   duration_min: number;
+  // undefined: a deliberate change of the usual time, so any suggestion on that visit-day is cleared.
+  // An object sets the suggestion (the caller passes the unchanged start); null clears it.
+  suggestion?: { start: string; reason: string } | null;
 }
 
 // Start and end as typed -> a length in minutes, or why it cannot be used.
@@ -438,6 +442,58 @@ function FixReviewDialog({ fixes, nameOf, onApply, onClose }: {
   );
 }
 
+function RestoreDialog({ candidates, nameOf, onApply, onClose }: {
+  candidates: RestoreCandidate[];
+  nameOf: (id: string | undefined) => string;
+  onApply: (picked: RestoreCandidate[]) => void;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, []);
+  const keyOf = (c: RestoreCandidate) => `${c.clientId}|${c.visitId}|${c.day}`;
+  const [checked, setChecked] = useState<Set<string>>(() => new Set()); // nothing is pre-ticked
+  const picked = candidates.filter((c) => checked.has(keyOf(c)));
+  const toggle = (key: string) => setChecked((c) => {
+    const n = new Set(c);
+    if (n.has(key)) n.delete(key); else n.add(key);
+    return n;
+  });
+  return (
+    <dialog
+      ref={dialog}
+      aria-label="Restore usual times"
+      className="m-auto w-[min(40rem,calc(100vw-2rem))] rounded-xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/40"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <div className="max-h-[80vh] overflow-auto p-5">
+        <h2 className="text-base font-semibold">Restore usual times ({candidates.length})</h2>
+        <p className="mt-1 text-xs text-muted">These visits are at a time that was never seen in the bookings for that weekday and visit type, possibly from an earlier clash fix. Tick the ones to put back to the most frequent observed time. The current time is kept as a suggestion, so you can switch back.</p>
+        <ul className="mt-3 space-y-2">
+          {candidates.map((c) => (
+            <li key={keyOf(c)} className="rounded-lg border border-line p-2.5 text-sm">
+              <label className="flex items-start gap-2">
+                <input type="checkbox" className="mt-1" checked={checked.has(keyOf(c))} onChange={() => toggle(keyOf(c))} />
+                <span className="min-w-0">
+                  <span className="block font-semibold">{DAY_LABELS[c.day]} · {nameOf(c.clientId)} {c.booking_type}</span>
+                  <span className="block text-muted">Now {c.current} · most often booked at {c.observed} ({c.observedWeeks} week{c.observedWeeks === 1 ? "" : "s"}) · {Math.abs(c.diffMin)} min {c.diffMin < 0 ? "earlier" : "later"}</span>
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button variant="primary" disabled={picked.length === 0} onClick={() => onApply(picked)}>Restore selected ({picked.length})</Button>
+          <Button onClick={() => setChecked(new Set(candidates.map(keyOf)))}>Select all</Button>
+          <Button onClick={onClose}>Close</Button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
 const shortDate = (iso: string) => {
   const [, m, d] = iso.split("-");
   return `${d}/${m}`;
@@ -569,7 +625,7 @@ function FilePicker({
 
 const dateList = (dates: string[]) => dates.map(niceDate).join(", ");
 
-function VisitCard({ v, day, weeksNote, onEdit, clash, onClash, timeChanged, onTimeChange, adjustedFrom }: { v: ScheduleVisit; day: DayKey; weeksNote?: string; onEdit: (button: HTMLButtonElement) => void; clash?: boolean; onClash?: (button: HTMLButtonElement) => void; timeChanged?: boolean; onTimeChange?: (button: HTMLButtonElement) => void; adjustedFrom?: string }) {
+function VisitCard({ v, day, weeksNote, recentNote, onEdit, clash, onClash, timeChanged, onTimeChange, onMakeUsual, onClearSuggestion }: { v: ScheduleVisit; day: DayKey; weeksNote?: string; recentNote?: boolean; onEdit: (button: HTMLButtonElement) => void; clash?: boolean; onClash?: (button: HTMLButtonElement) => void; timeChanged?: boolean; onTimeChange?: (button: HTMLButtonElement) => void; onMakeUsual?: () => void; onClearSuggestion?: () => void }) {
   const k = typeKey(v.booking_type);
   const label = TYPES.find((t) => t.key === k)?.label ?? v.booking_type;
   return (
@@ -606,6 +662,11 @@ function VisitCard({ v, day, weeksNote, onEdit, clash, onClash, timeChanged, onT
         </span>
       )}
     </button>
+    {recentNote && (
+      <span title="Regular in the last 4 weeks only, so it may be new – check it is right" className="flex w-full items-center justify-center rounded-md border border-line bg-surface px-1.5 py-0.5 text-xs font-semibold text-muted">
+        New in the last 4 weeks
+      </span>
+    )}
     {weeksNote && (
       <span title={weeksNote} className="flex w-full items-center justify-center gap-1 rounded-md border border-warn bg-warn-soft px-1.5 py-0.5 text-xs font-semibold text-warn">
         <IconWarning aria-hidden className="h-3 w-3" />
@@ -621,14 +682,17 @@ function VisitCard({ v, day, weeksNote, onEdit, clash, onClash, timeChanged, onT
         onClick={(event) => { event.stopPropagation(); onClash(event.currentTarget); }}
       >
         <IconWarning aria-hidden className="h-3 w-3" />
-        Clash
+        {v.suggested_start ? "Clash · fix suggested" : "Clash"}
       </button>
     )}
-    {adjustedFrom && (
-      <span title={`Moved from ${adjustedFrom} by the suggested fix`} className="flex w-full items-center justify-center gap-1 rounded-md border border-ok bg-ok-soft px-1.5 py-0.5 text-xs font-semibold text-ok">
-        <IconCheck aria-hidden className="h-3 w-3" />
-        Adjusted
-      </span>
+    {v.suggested_start && (
+      <div title={v.suggested_reason ?? undefined} className="space-y-1 rounded-md border border-ok bg-ok-soft px-1.5 py-1 text-xs text-ok">
+        <span className="block font-semibold">usual {v.start} · {v.suggested_reason?.startsWith("Previous") ? "previous time" : "clash fix suggests"} {v.suggested_start}</span>
+        <span className="flex flex-wrap gap-x-2">
+          {onMakeUsual && <button type="button" className="underline focus-visible:outline-2 focus-visible:outline-brand" onClick={onMakeUsual}>Make this the usual time</button>}
+          {onClearSuggestion && <button type="button" className="underline focus-visible:outline-2 focus-visible:outline-brand" onClick={onClearSuggestion}>Clear suggestion</button>}
+        </span>
+      </div>
     )}
     {timeChanged && onTimeChange && (
       <button
@@ -930,9 +994,7 @@ export function SchedulesStep() {
   const [typeFilter, setTypeFilter] = useState<string>("any");
   const [flagKind, setFlagKind] = useState<FlagKind | "all">("all");
   const [fixesOpen, setFixesOpen] = useState(false);
-  // Moves just applied from the suggested fixes (session only) and what to restore on Undo.
-  const [adjusted, setAdjusted] = useState<{ clientId: string; day: DayKey; start: string; from: string }[]>([]);
-  const [undoSnap, setUndoSnap] = useState<Record<string, ClientSchedule | undefined> | null>(null);
+  const [restoreOpen, setRestoreOpen] = useState(false);
 
   const flagsBy = useMemo(() => {
     const m = new Map<string, ScheduleFlag[]>();
@@ -1000,17 +1062,24 @@ export function SchedulesStep() {
   };
   const hasWeeksToCheck = (id: string) => (schedules[id]?.visits ?? []).some((v) => !!weeksNoteFor(id, v));
   const timeCheck: TimeCheckCtx = { schedules, links: learned?.carer_links, nameOf };
-  const fixes = useMemo(
+  const fixesAll = useMemo(
     () => planClashFixes({
       flags: [...openFlagsBy.values()].flat().filter((f) => f.kind === "shared_carer_overlap"),
-      schedules, links: learned?.carer_links, clients,
+      schedules, links: learned?.carer_links, clients, timeStep: settings.agency.time_step_minutes,
       nameOf: (id) => names.get(id) ?? clients.find((x) => x.id === id)?.ref ?? "the other client",
     }),
-    [openFlagsBy, schedules, learned, clients, names],
+    [openFlagsBy, schedules, learned, clients, names, settings.agency.time_step_minutes],
   );
-  const adjustedAt = (clientId: string, day: DayKey, v: ScheduleVisit) => adjusted.find((a) => a.clientId === clientId && a.day === day && a.start === v.start)?.from;
-  const adjustedNow = adjusted.filter((a) => visitsOnDay(schedules[a.clientId], a.day).some((v) => v.start === a.start));
-  const adjustedIds = new Set(adjustedNow.map((a) => a.clientId));
+  // Visit-days that carry a suggested time (saved in the settings file, so Undo works any time).
+  const suggestedDays = Object.entries(schedules).flatMap(([clientId, sch]) =>
+    (sch?.visits ?? []).filter((v) => v.suggested_start).flatMap((v) => v.days.map((day) => ({ clientId, day, visit: v }))));
+  const adjustedIds = new Set(suggestedDays.map((x) => x.clientId));
+  // Fixes already stored as a suggestion are not offered again; the clash flag stays and says "fix suggested".
+  const fixes = fixesAll.filter((f) => {
+    const mv = schedules[f.move.clientId]?.visits.find((x) => x.id === f.move.visitId);
+    return !(mv && mv.suggested_start === f.move.to);
+  });
+  const restore = useMemo(() => restoreCandidates(schedules), [schedules]);
   // Open shared-carer clashes that involve one visit card (this client, this weekday, this start and type).
   const clashesFor = (clientId: string, day: DayKey, v: ScheduleVisit) =>
     (openFlagsBy.get(clientId) ?? []).filter((f) => f.kind === "shared_carer_overlap" && f.day === day && f.start === v.start && f.booking_type === v.booking_type);
@@ -1068,13 +1137,14 @@ export function SchedulesStep() {
     setSettings((st) => {
       const next = { ...st.client_schedules };
       const now = new Date().toISOString();
-      edits.forEach(({ clientId, visitId, day, start, duration_min }, i) => {
+      edits.forEach(({ clientId, visitId, day, start, duration_min, suggestion }, i) => {
         const schedule = next[clientId];
         const visit = schedule?.visits.find((x) => x.id === visitId);
         if (!schedule || !visit || !visit.days.includes(day)) return;
-        if (start === visit.start && duration_min === visit.duration_min) return;
+        if (suggestion === undefined && start === visit.start && duration_min === visit.duration_min && !visit.suggested_start) return;
         const remainingDays = visit.days.filter((value) => value !== day);
-        const edited = { ...visit, start, duration_min, days: [day] };
+        const usual: ScheduleVisit = { ...visit, suggested_start: null, suggested_reason: null };
+        const edited: ScheduleVisit = { ...usual, start, duration_min, days: [day], ...(suggestion ? { suggested_start: suggestion.start, suggested_reason: suggestion.reason } : {}) };
         const replacement = remainingDays.length
           ? [{ ...visit, days: remainingDays }, { ...edited, id: newIds[i] }]
           : [edited];
@@ -1090,24 +1160,27 @@ export function SchedulesStep() {
       return { ...st, client_schedules: next };
     });
   }
+  // A clash fix is only a suggestion: the usual time stays, and the proposed time is stored beside it.
   function applyFixes(picked: ClashFix[]) {
-    const touched = [...new Set(picked.map((f) => f.move.clientId))];
-    setUndoSnap(Object.fromEntries(touched.map((id) => [id, schedules[id]])));
-    setAdjusted(picked.map((f) => ({ clientId: f.move.clientId, day: f.day, start: f.move.to, from: f.move.from })));
-    applyVisitEdits(picked.map((f) => ({ clientId: f.move.clientId, visitId: f.move.visitId, day: f.day, start: f.move.to, duration_min: f.move.duration_min })));
+    applyVisitEdits(picked.map((f) => ({
+      clientId: f.move.clientId, visitId: f.move.visitId, day: f.day, start: f.move.from, duration_min: f.move.duration_min,
+      suggestion: { start: f.move.to, reason: `Shared-carer clash with another client's ${f.keep.booking_type} on ${DAY_LABELS[f.day]}` },
+    })));
     setFixesOpen(false);
   }
-  function undoFixes() {
-    const snap = undoSnap;
-    if (snap) {
-      setSettings((st) => {
-        const next = { ...st.client_schedules };
-        Object.entries(snap).forEach(([id, sch]) => { if (sch) next[id] = sch; else delete next[id]; });
-        return { ...st, client_schedules: next };
-      });
-    }
-    setUndoSnap(null);
-    setAdjusted([]);
+  const suggestionEdit = (clientId: string, day: DayKey, v: ScheduleVisit, action: "clear" | "usual"): VisitEdit =>
+    action === "usual" && v.suggested_start
+      ? { clientId, visitId: v.id, day, start: v.suggested_start, duration_min: v.duration_min } // deliberate: becomes the usual time
+      : { clientId, visitId: v.id, day, start: v.start, duration_min: v.duration_min, suggestion: null };
+  function clearAllSuggestions() {
+    applyVisitEdits(suggestedDays.map(({ clientId, day, visit }) => suggestionEdit(clientId, day, visit, "clear")));
+  }
+  function applyRestore(picked: RestoreCandidate[]) {
+    applyVisitEdits(picked.map((c) => ({
+      clientId: c.clientId, visitId: c.visitId, day: c.day, start: c.observed, duration_min: c.duration_min,
+      suggestion: { start: c.current, reason: PREVIOUS_TIME_REASON },
+    })));
+    setRestoreOpen(false);
   }
   function saveVisitTime(start: string, duration_min: number) {
     if (timeEdit && timeVisit) applyVisitEdits([{ clientId: timeEdit.clientId, visitId: timeVisit.id, day: timeEdit.day, start, duration_min }]);
@@ -1147,8 +1220,6 @@ export function SchedulesStep() {
     try {
       const res = await learnSchedules({ bookings: picked.map((p) => p.file), clientList: clientList ?? undefined, settings });
       setLearned(res);
-      setUndoSnap(null);
-      setAdjusted([]);
       setSettings((st) => {
         const next = { ...st.client_schedules };
         for (const [id, s] of Object.entries(res.schedules)) {
@@ -1403,6 +1474,7 @@ export function SchedulesStep() {
           <Notice title="No clients yet">Upload a settings file or sync from CareLineLive on the Upload screen, or learn schedules from bookings above.</Notice>
         ) : (
           <>
+            <div className="mb-3"><ScheduleSuggestionsPanel labelOf={labelOf} /></div>
             {fixes.length > 0 && (
               <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-warn-soft px-4 py-3 text-sm">
                 <IconWarning aria-hidden className="h-4 w-4 text-warn" />
@@ -1415,11 +1487,17 @@ export function SchedulesStep() {
                 )}
               </div>
             )}
-            {adjustedNow.length > 0 && undoSnap && (
+            {restore.length > 0 && (
+              <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-hover px-4 py-3 text-sm">
+                <span className="font-semibold">{restore.length} visit{restore.length === 1 ? "" : "s"} at a time never seen in the bookings</span>
+                <Button onClick={() => setRestoreOpen(true)}>Restore usual times</Button>
+              </div>
+            )}
+            {suggestedDays.length > 0 && (
               <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-ok-soft px-4 py-3 text-sm" aria-live="polite">
                 <IconCheck aria-hidden className="h-4 w-4 text-ok" />
-                <span className="font-semibold">{adjustedNow.length} visit{adjustedNow.length === 1 ? "" : "s"} adjusted</span>
-                <Button onClick={undoFixes}>Undo</Button>
+                <span className="font-semibold">{suggestedDays.length} visit{suggestedDays.length === 1 ? "" : "s"} with a suggested time (the usual time is unchanged)</span>
+                <Button onClick={clearAllSuggestions}>Clear all suggestions</Button>
               </div>
             )}
             <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -1448,7 +1526,7 @@ export function SchedulesStep() {
                   { id: "none", label: "No schedule", count: statusCount("none") },
                   { id: "flags", label: "Has flags", count: statusCount("flags") },
                   ...(learned?.visit_evidence ? [{ id: "evidence" as const, label: "Every other week to check", count: statusCount("evidence") }] : []),
-                  ...(adjusted.length > 0 ? [{ id: "adjusted" as const, label: "Adjusted", count: statusCount("adjusted") }] : []),
+                  ...(suggestedDays.length > 0 ? [{ id: "adjusted" as const, label: "Time suggested", count: statusCount("adjusted") }] : []),
                 ]}
               />
               <label className="flex items-center gap-2 text-xs text-muted">
@@ -1536,6 +1614,11 @@ export function SchedulesStep() {
                                 {fl.filter((f) => f.kind !== "shared_carer_overlap" && !tc.marked.includes(f)).map((f, i) => (
                                   <p key={`${f.kind}-${i}`} className="mt-1 text-xs text-warn">{flagText(f, names)}</p>
                                 ))}
+                                {(learned?.possibly_ended?.[c.id]?.items ?? []).map((e, i) => (
+                                  <p key={`ended-${i}`} className="mt-1 text-xs text-warn">
+                                    Possibly ended: {DAY_LABELS[e.day]} {e.start} {e.booking_type}{e.repeat === "fortnightly" ? " (every other week)" : ""} – last seen week of {niceDate(e.last_seen_week)}, {e.weeks_seen} week{e.weeks_seen === 1 ? "" : "s"} seen. Not planned; check it.{s?.confirmed ? " See the removal suggestion under Suggestions above." : ""}
+                                  </p>
+                                ))}
                                 {tc.marked.length > 0 && <p className="mt-1 text-xs text-brand-strong">Time changes · {daysText(tc.days)}</p>}
                                 {clashGroups(fl).map((g) => (
                                   <p key={g.relatedId} className="mt-1 text-xs text-warn">
@@ -1546,7 +1629,7 @@ export function SchedulesStep() {
                               {DAYS.map((d) => (
                                 <div key={d} role="cell" className={`space-y-1 border-l border-line px-1 py-1.5 ${sus ? "opacity-40" : ""}`}>
                                   {visitsOnDay(s, d).map((v) => (
-                                    <VisitCard key={v.id} v={v} day={d} weeksNote={weeksNoteFor(c.id, v)} adjustedFrom={adjustedAt(c.id, d, v)} clash={clashesFor(c.id, d, v).length > 0} timeChanged={timeChangesFor(c.id, d, v.booking_type).length > 0} onTimeChange={(button) => {
+                                    <VisitCard key={v.id} v={v} day={d} weeksNote={weeksNoteFor(c.id, v)} recentNote={learned?.visit_rules?.[c.id]?.[v.id]?.rule === "recent" && learned?.schedules[c.id]?.visits.some((x) => x.id === v.id && x.start === v.start)} onMakeUsual={() => applyVisitEdits([suggestionEdit(c.id, d, v, "usual")])} onClearSuggestion={() => applyVisitEdits([suggestionEdit(c.id, d, v, "clear")])} clash={clashesFor(c.id, d, v).length > 0} timeChanged={timeChangesFor(c.id, d, v.booking_type).length > 0} onTimeChange={(button) => {
                                       timeEditTrigger.current = button;
                                       setTimeChange({ clientId: c.id, day: d, visitId: v.id });
                                     }} onEdit={(button) => {
@@ -1631,6 +1714,10 @@ export function SchedulesStep() {
         )}
       </Section>
 
+      {(learned?.notes ?? []).map((n, i) => (
+        <p key={`note-${i}`} className="mb-3 text-xs text-muted">{n}</p>
+      ))}
+
       {learned && learned.one_offs.length > 0 && (
         <details id="one-offs-panel" className="panel mb-6 p-4 text-sm" open={oneOffsOpen} onToggle={(e) => setOneOffsOpen((e.target as HTMLDetailsElement).open)}>
           <summary className="cursor-pointer font-semibold">Not added – happened only once ({shownOneOffs.length === learned.one_offs.length ? learned.one_offs.length : `${shownOneOffs.length} of ${learned.one_offs.length}`})</summary>
@@ -1673,6 +1760,10 @@ export function SchedulesStep() {
             </table>
           </div>
         </details>
+      )}
+
+      {restoreOpen && restore.length > 0 && (
+        <RestoreDialog candidates={restore} nameOf={nameOf} onApply={applyRestore} onClose={() => setRestoreOpen(false)} />
       )}
 
       {fixesOpen && fixes.length > 0 && (

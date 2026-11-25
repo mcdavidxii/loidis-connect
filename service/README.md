@@ -207,6 +207,10 @@ Details and field lists are in `docs/ENGINE_API.md`.
 
 ## Search time
 
+Improve runs validate the starting assignments first, then try repairs while retaining
+the validated coverage. That can take several daily searches. Review shows the protected
+bookings, exceptions and travel recalculated across the common covered visits.
+
 `agency.search_seconds_per_day` (settings file; 10 if absent, "Quick"; the UI also offers 30, "Thorough"; any 1 to 120 is valid) is the search time per day per
 region. The initial pass uses this budget for each day. A scarce-cover retry can add a second pass
 with roughly half that budget per day. On the made-up

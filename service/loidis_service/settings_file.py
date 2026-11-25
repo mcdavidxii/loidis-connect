@@ -19,10 +19,17 @@ DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 # 60 h is above the Working Time Regulations' 48 h average unless the carer has opted out: to confirm).
 DEFAULT_WEEKLY_MAX_HOURS = 60
 DEFAULT_MAX_DAYS_WEEK = 5
+MAX_DAYS_WEEK_LIMIT = 6  # the most the suggestion from booking history proposes (a day off a week)
+WORKING_DAYS_MODES = ("preferred", "fixed")
+# Pence charged when a carer is planned on a day outside their saved working days ("preferred"
+# mode). Above a carer change plus continuity (1,000 + 1,000), far below an unfilled visit;
+# measured on 23-29 Nov, see docs/DECISIONS.md (2026-11-24).
+DEFAULT_OFF_PATTERN_DAY_PENCE = 1500
+DEFAULT_DAY_SPREAD_PENCE = 0  # set after measuring on 23-29 Nov (docs/DECISIONS.md, 2026-11-24)
 
 DEFAULT_AGENCY = {
     "move_window_minutes": 30,
-    "move_cost_pence_per_min": 15,
+    "move_cost_pence_per_min": 60,  # "Keep the time" (measured 2026-11-23; see docs/DECISIONS.md)
     "continuity_weight_pence": 1000,
     "hours_balance": "equal_share_within_team",
     "search_seconds_per_day": 10,  # Quick; the UI also offers 30 (Thorough); any 1-120 is valid
@@ -35,7 +42,21 @@ DEFAULT_AGENCY = {
     # added by the service: a start time that moves by no more than this is a note, not a change.
     # 15 is a placeholder to confirm with the coordinator.
     "arrival_tolerance_minutes": 15,
+    # a moved visit starts on a multiple of this many minutes (the coordinator books on the quarter-hour)
+    # "preferred": a carer may be planned on any day except leave and outside contract dates, at
+    # off_pattern_day_pence per day outside their saved working days; "fixed": saved days only.
+    "working_days_mode": "preferred",
+    "off_pattern_day_pence": DEFAULT_OFF_PATTERN_DAY_PENCE,
+    # pence per day a carer with a days-a-week limit has already worked this week, charged for
+    # using them on another day (spreads days so weekends are not left short); see DECISIONS.md
+    "day_spread_pence": DEFAULT_DAY_SPREAD_PENCE,
+    # a visit may start up to this many minutes after its booked start when back-to-back travel
+    # needs it, costed below moving a visit; never time-critical visits (docs/DECISIONS.md, 2026-11-24)
+    "late_arrival_minutes": 0,  # off by default: on 23-29 Nov it kept 21 more carers but moved more visits by over 15 min (single runs); see docs/DECISIONS.md
+    "time_step_minutes": 1,  # exact minutes by default: fill comes first (15-minute steps cost ~22 fills on 23-29 Nov); see docs/DECISIONS.md
 }
+TIME_STEPS = (1, 5, 10, 15, 30)
+LATE_ARRIVALS = (0, 5, 10, 15)
 
 
 SETTINGS_VERSION = 2  # 2 added client_schedules; version 1 files load with none
@@ -66,6 +87,9 @@ def norm_name(s: str) -> str:
     return re.sub(r"[^a-z ]", "", re.sub(r"\s+", " ", (s or "").lower().strip()))
 
 
+END_OF_DAY = 23 * 60 + 59  # a block ending here (or at 24:00) runs to the end of the day
+
+
 def hhmm_to_min(s: str) -> int:
     m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", s)
     if not m or int(m[1]) > 24 or int(m[2]) > 59:
@@ -92,9 +116,28 @@ class CarerSettings:
     # chooses their hours. Explicit blocks always win. False with no blocks: not planned.
     available_any_time: bool = True
 
-    def blocks(self, day: int) -> list[tuple[int, int]]:
+    def is_saved_day(self, day: int) -> bool:
+        return bool(self.working_hours.get(DAYS[day]))
+
+    def pattern_blocks(self) -> list[tuple[int, int]]:
+        """The hours used on a day with no saved hours when working days are a preference: the
+        blocks of the most common day pattern among the saved days (a tie goes to the earlier
+        weekday). If every saved day is 00:00-23:59 that is the whole day."""
+        counts: dict[tuple, int] = {}
+        for d in range(7):
+            if self.is_saved_day(d):
+                key = tuple(sorted(self.blocks(d)))
+                counts[key] = counts.get(key, 0) + 1
+        if not counts:
+            return []
+        return list(max(counts, key=lambda k: counts[k]))  # max keeps the first of equals
+
+    def blocks(self, day: int, preferred: bool = False) -> list[tuple[int, int]]:
         """Working blocks for a weekday as (start, end) minutes; a block that ends at or
-        before its start runs into the next morning."""
+        before its start runs into the next morning. `preferred`: a day with no saved hours
+        gets the carer's usual pattern (`pattern_blocks`)."""
+        if preferred and not self.is_saved_day(day):
+            return self.pattern_blocks()
         out = []
         for b in self.working_hours.get(DAYS[day], []) or []:
             s, e = hhmm_to_min(b["start"]), hhmm_to_min(b["end"])
@@ -102,6 +145,22 @@ class CarerSettings:
                 e += 1440
             out.append((s, e))
         return out
+
+    def blocks_through_midnight(self, day: int, next_day_ok: bool = True,
+                                preferred: bool = False) -> list[tuple[int, int]]:
+        """`blocks(day)`, with a block that runs to the end of the day (23:59 or later, up to
+        24:00) stretched to 1440 plus the end of the next day's block that starts at 00:00, so a
+        visit that starts late on `day` and ends after midnight (a waking night) fits when the
+        carer is also available from 00:00 the next day. Sunday looks at Monday's pattern.
+        `next_day_ok` False (the carer is on leave, away or out of contract the next date)
+        leaves the blocks as they are. The next day's own block is not touched or chained."""
+        out = self.blocks(day, preferred)
+        if not next_day_ok:
+            return out
+        morning = [e for s, e in self.blocks((day + 1) % 7, preferred) if s == 0 and e <= 1440]
+        if not morning:
+            return out
+        return [(s, 1440 + max(morning)) if END_OF_DAY <= e <= 1440 else (s, e) for s, e in out]
 
     def has_hours(self) -> bool:
         return any(self.working_hours.get(d) for d in DAYS)
@@ -129,6 +188,10 @@ class ScheduleVisit:
     carers_needed: int = 1
     repeat: str = "weekly"  # weekly | fortnightly
     fortnight_anchor: date | None = None  # a Monday; fortnightly visits happen in weeks a whole number of fortnights from it
+    # A proposed alternative time (e.g. a shared-carer clash fix). `start` stays the usual time;
+    # drafts and clash detection use `start`, never this.
+    suggested_start: str | None = None  # HH:MM
+    suggested_reason: str | None = None
 
     def happens_in(self, week_start: date) -> bool:
         if self.repeat != "fortnightly" or self.fortnight_anchor is None:
@@ -136,11 +199,16 @@ class ScheduleVisit:
         return (week_start - self.fortnight_anchor).days % 14 == 0
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "id": self.id, "days": list(self.days), "start": self.start, "duration_min": self.duration_min,
             "booking_type": self.booking_type, "carers_needed": self.carers_needed, "repeat": self.repeat,
             "fortnight_anchor": self.fortnight_anchor.isoformat() if self.fortnight_anchor else None,
         }
+        if self.suggested_start:
+            d["suggested_start"] = self.suggested_start
+            if self.suggested_reason:
+                d["suggested_reason"] = self.suggested_reason
+        return d
 
 
 @dataclass
@@ -217,10 +285,17 @@ def parse_client_schedules(raw: object) -> dict[str, ClientSchedule]:
                     anchor = date.fromisoformat(str(v["fortnight_anchor"]))
                     if anchor.weekday() != 0:
                         raise ValueError
+                sug = v.get("suggested_start")
+                if sug is not None:
+                    if not isinstance(sug, str) or not re.fullmatch(r"\d{2}:\d{2}", sug) or hhmm_to_min(sug) >= 1440:
+                        raise ValueError
+                reason = v.get("suggested_reason")
                 visits.append(ScheduleVisit(
                     id=str(v.get("id") or f"v{i + 1}"), days=list(dict.fromkeys(days)), start=start,
                     duration_min=int(dur), booking_type=str(v.get("booking_type") or ""),
-                    carers_needed=int(need), repeat=repeat, fortnight_anchor=anchor))
+                    carers_needed=int(need), repeat=repeat, fortnight_anchor=anchor,
+                    suggested_start=sug or None,
+                    suggested_reason=reason[:200] if sug and isinstance(reason, str) and reason else None))
             except (KeyError, TypeError, ValueError):
                 bad += 1
         out[str(cid)] = ClientSchedule(
@@ -321,6 +396,28 @@ class SettingsFile:
         sec = agency.get("search_seconds_per_day")
         if not isinstance(sec, (int, float)) or isinstance(sec, bool) or not 1 <= sec <= 120:
             raise ServiceError("agency.search_seconds_per_day must be between 1 and 120.", 422)
+        if agency.get("time_step_minutes") is None:
+            agency["time_step_minutes"] = DEFAULT_AGENCY["time_step_minutes"]
+        if agency["time_step_minutes"] not in TIME_STEPS or isinstance(agency["time_step_minutes"], bool):
+            raise ServiceError("agency.time_step_minutes must be one of 1, 5, 10, 15 or 30.", 422)
+        if agency.get("late_arrival_minutes") is None:
+            agency["late_arrival_minutes"] = DEFAULT_AGENCY["late_arrival_minutes"]
+        if agency["late_arrival_minutes"] not in LATE_ARRIVALS or isinstance(agency["late_arrival_minutes"], bool):
+            raise ServiceError("agency.late_arrival_minutes must be one of 0, 5, 10 or 15.", 422)
+        if agency.get("working_days_mode") is None:
+            agency["working_days_mode"] = DEFAULT_AGENCY["working_days_mode"]
+        if agency["working_days_mode"] not in WORKING_DAYS_MODES:
+            raise ServiceError('agency.working_days_mode must be "preferred" or "fixed".', 422)
+        if agency.get("off_pattern_day_pence") is None:
+            agency["off_pattern_day_pence"] = DEFAULT_AGENCY["off_pattern_day_pence"]
+        if agency.get("day_spread_pence") is None:
+            agency["day_spread_pence"] = DEFAULT_AGENCY["day_spread_pence"]
+        spread = agency["day_spread_pence"]
+        if not isinstance(spread, (int, float)) or isinstance(spread, bool) or not 0 <= spread <= 100_000:
+            raise ServiceError("agency.day_spread_pence must be between 0 and 100,000.", 422)
+        off = agency["off_pattern_day_pence"]
+        if not isinstance(off, (int, float)) or isinstance(off, bool) or not 0 <= off <= 1_000_000:
+            raise ServiceError("agency.off_pattern_day_pence must be between 0 and 1,000,000.", 422)
         for key in ("move_window_minutes", "move_cost_pence_per_min", "continuity_weight_pence",
                     "search_seconds_per_day", "change_cost_pence", "arrival_tolerance_minutes"):
             if not isinstance(agency.get(key), (int, float)) or isinstance(agency.get(key), bool):

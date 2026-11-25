@@ -20,7 +20,7 @@ forward.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 
@@ -29,6 +29,7 @@ from .rules import carer_rule_failure, explain_unfilled, fits_block
 from .travel import MODES
 
 DAY_MINUTES = 24 * 60
+MIN_BLOCK = 60  # shortest availability block worth a vehicle, in minutes
 
 
 @dataclass
@@ -48,16 +49,25 @@ class DayResult:
     unfilled: dict[str, str] = field(default_factory=dict)  # visit -> reason
     routes: dict[str, list[Stop]] = field(default_factory=dict)  # carer -> stops
     travel_home: dict[str, tuple[int, float]] = field(default_factory=dict)  # last stop -> home
+    # Improve mode only: what the gap-recovery step did with this day. "" = not attempted (no
+    # gaps, or no weekly-capacity shortfall to recover); "accepted" = the recovered plan was
+    # kept; "rejected: solver failed" = the recovery solve could not keep every retained visit;
+    # "rejected: no gain" = it kept them all but covered no more visits.
+    recovery: str = ""
+    # Visits that were left unfilled on the time-step grid and got a start off the grid (minute
+    # precision) by the fill-safe fallback, so they could be covered.
+    off_grid: set[str] = field(default_factory=set)
 
 
 @dataclass
 class Pin:
-    """Keep a visit with given carers near a given start (used for sickness cover)."""
+    """Keep a visit with given carers near a given start."""
 
     carers: list[str]
     start: int
     tolerance: int = 10
     required: bool = False
+    prefer_booked_start: bool = False
 
 
 def _no_overlap_pairs(visits: list[Visit]) -> list[tuple[Visit, Visit]]:
@@ -80,11 +90,38 @@ def _no_overlap_pairs(visits: list[Visit]) -> list[tuple[Visit, Visit]]:
 
 
 def _working_days_left(problem: Problem, carer: Carer, day: int) -> int:
+    """Days from `day` the carer could work, not counting days outside their usual days (a
+    contracted share is spread over the days they normally work) unless there are no others."""
+    open_days = [d for d in range(day, 7) if carer.blocks_on(d) and not problem.absence(carer.id, d)]
+    usual = [d for d in open_days if not all(b.off_pattern for b in carer.blocks_on(d))]
+    return len(usual) or len(open_days)
+
+
+def _saved_days_after(problem: Problem, carer: Carer, day: int) -> int:
+    """Later days this week on which the carer still has a saved (not off-pattern) block and is
+    not on leave. Leave, contract dates and region are already reflected in their availability."""
     return sum(
-        1
-        for d in range(day, 7)
-        if carer.blocks_on(d) and not problem.absence(carer.id, d)
+        1 for d in range(day + 1, 7)
+        if any(not b.off_pattern for b in carer.blocks_on(d)) and not problem.absence(carer.id, d)
     )
+
+
+def _booked_visit_fits(
+    visits: list[Visit], pins: dict[str, Pin], carer_id: str, start: int, end: int,
+) -> bool:
+    """True if a visit booked (or pinned) to this carer can be served inside [start, end]."""
+    for v in visits:
+        pin = pins.get(v.id)
+        if carer_id not in (pin.carers if pin else v.current_carers):
+            continue
+        lo = max(v.earliest, start)
+        hi = v.latest
+        if pin:
+            lo = max(lo, pin.start - pin.tolerance)
+            hi = min(hi, pin.start + pin.tolerance)
+        if lo <= hi and lo + v.duration <= end:
+            return True
+    return False
 
 
 def solve_day(
@@ -98,8 +135,64 @@ def solve_day(
     initial: dict[str, list[str]] | None = None,
     days_worked: dict[str, int] | None = None,
     latest_visit_end: dict[str, int] | None = None,
+    required_visits: set[str] | None = None,
+    keep_booked_short_blocks: bool = False,
 ) -> DayResult:
-    """Plan one day.
+    """Plan one day. Moved visits start on the agency's time step (15 minutes by default), but
+    the grid never costs fill: if that leaves visits unfilled, the day is solved once more with
+    only those visits free to start at any minute, starting from the grid plan. The new plan is
+    kept only if it covers every visit the first covered and more besides; the visits that
+    ended up off the grid are listed in DayResult.off_grid. Arguments are as _solve_day_once."""
+    kwargs = dict(
+        pins=pins, absent=absent, not_before=not_before, initial=initial,
+        days_worked=days_worked, latest_visit_end=latest_visit_end,
+        required_visits=required_visits, keep_booked_short_blocks=keep_booked_short_blocks,
+    )
+    first, gaps = _solve_day_once(problem, day, used_minutes, seconds, **kwargs)
+    step = problem.settings.time_step_minutes
+    if step <= 1 or not gaps:
+        return first
+    # The plan is seeded, so it needs only to find room for the gaps: half the time is enough.
+    try:
+        second, _ = _solve_day_once(
+            problem, day, used_minutes, max(2, seconds // 2), free_starts=gaps,
+            seed={cid: [(st.visit_id, st.start) for st in stops] for cid, stops in first.routes.items()},
+            **kwargs,
+        )
+    except RuntimeError:
+        return first
+    if not (set(first.assigned) <= set(second.assigned)) or len(second.assigned) <= len(first.assigned):
+        return first
+    for vid in gaps:
+        visit = problem.visit_by_id[vid]
+        pin = (pins or {}).get(vid)
+        start = second.starts.get(vid)
+        if (
+            start is not None and start % step and visit.window > 0
+            and start != visit.start and not (pin and start == pin.start)
+        ):
+            second.off_grid.add(vid)
+    return second
+
+
+def _solve_day_once(
+    problem: Problem,
+    day: int,
+    used_minutes: dict[str, int],
+    seconds: int = 10,
+    pins: dict[str, Pin] | None = None,
+    absent: set[str] | None = None,
+    not_before: dict[str, int] | None = None,
+    initial: dict[str, list[str]] | None = None,
+    days_worked: dict[str, int] | None = None,
+    latest_visit_end: dict[str, int] | None = None,
+    required_visits: set[str] | None = None,
+    keep_booked_short_blocks: bool = False,
+    free_starts: set[str] | None = None,
+    seed: dict[str, list[tuple[str, int]]] | None = None,
+) -> tuple[DayResult, set[str]]:
+    """One solve of the day; returns the result and the visits the search could have placed but
+    left unfilled (the candidates for minute-precision starts).
 
     used_minutes: care minutes each carer has already worked this week.
     pins: visits to keep with given carers (sickness cover).
@@ -110,6 +203,12 @@ def solve_day(
     days_worked: days each carer has already worked this week; a carer at their
         max_days_week is not offered another day.
     latest_visit_end: latest finish per carer, protecting an untouched next day.
+    keep_booked_short_blocks: Improve mode. Availability left under MIN_BLOCK minutes is
+        normally ignored; with this set it is still used when a visit the coordinator booked
+        (or pinned) for that carer fits inside it.
+    free_starts: visits allowed any minute start (no time-step grid).
+    seed: a full plan to start from, as carer -> (visit, start) in order (the grid plan the
+        fallback re-solve improves on); unlike `initial` it is not limited to pinned visits.
     """
     s = problem.settings
     pins = pins or {}
@@ -117,6 +216,7 @@ def solve_day(
     not_before = not_before or {}
     days_worked = days_worked or {}
     latest_visit_end = latest_visit_end or {}
+    required_visits = required_visits or set()
     result = DayResult(day)
     visits = [v for v in problem.visits if v.day == day]
     visit_by_id = {v.id: v for v in visits}
@@ -131,10 +231,32 @@ def solve_day(
             continue
         if days_worked.get(carer.id, 0) >= carer.max_days_week:
             continue
-        for block in carer.blocks_on(day):
+        # Overlapping availability is one vehicle: two simultaneous routes for
+        # the same person would otherwise appear feasible.
+        # An off-pattern day may only use spare capacity: working it must not cost a later saved
+        # day under the days limit (one fewer saved day worked than the carer is free for).
+        off_day = all(b.off_pattern for b in carer.blocks_on(day))
+        spare = (not off_day or days_worked.get(carer.id, 0) + 1 + _saved_days_after(problem, carer, day)
+                 <= carer.max_days_week)
+        blocks: list[Block] = []
+        for block in sorted(carer.blocks_on(day), key=lambda b: b.start):
+            if blocks and block.start <= blocks[-1].end:
+                blocks[-1] = Block(day, blocks[-1].start, max(blocks[-1].end, block.end),
+                                   blocks[-1].off_pattern and block.off_pattern)
+            else:
+                blocks.append(block)
+        for block in blocks:
             start = max(block.start, not_before.get(carer.id, 0))
-            if block.end - start >= 60:
-                vehicles.append((carer, Block(day, start, block.end)))
+            length = block.end - start
+            if block.off_pattern and not spare and not (
+                keep_booked_short_blocks and _booked_visit_fits(visits, pins, carer.id, start, block.end)
+            ):
+                continue  # Improve keeps a day the coordinator already booked
+            if length >= MIN_BLOCK or (
+                length > 0 and keep_booked_short_blocks
+                and _booked_visit_fits(visits, pins, carer.id, start, block.end)
+            ):
+                vehicles.append((carer, Block(day, start, block.end, block.off_pattern)))
 
     # --- stops: one per carer needed on each visit ----------------------------------
     stops: list[tuple[Visit, int]] = []  # (visit, slot number)
@@ -156,7 +278,7 @@ def solve_day(
 
         distinct = {vehicles[vi][0].id for vi in ok_vehicles}
         if len(distinct) < visit.carers_needed:
-            if pin and pin.required:
+            if (pin and pin.required) or visit.id in required_visits:
                 raise RuntimeError("Cannot preserve an unaffected visit during sickness cover")
             result.unfilled[visit.id] = explain_unfilled(problem, visit)
             continue
@@ -175,7 +297,7 @@ def solve_day(
             allowed.append(slot_vehicles)
 
     if not vehicles or not stops:
-        return result
+        return result, set()
 
     # --- nodes: vehicle homes first, then stops --------------------------------------
     n_veh = len(vehicles)
@@ -219,6 +341,18 @@ def solve_day(
             "Time",
         )
         time_dim = routing.GetDimensionOrDie("Time")
+        # A late arrival (up to late_arrival_minutes after the booked start) costs the cheaper
+        # late_pence_per_min, beyond that the full move cost. A cumul var takes one soft upper
+        # bound, so the cost is split over two mirror dimensions: "Time" charges the cheap rate
+        # from the booked start, "Late" (equal to Time at every visit) charges the difference
+        # to the full rate from start + allowance. Early moves keep the full rate (Time lower bound).
+        late_cheap = min(s.late_pence_per_min, s.shift_pence_per_min)
+        allowance = max(0, s.late_arrival_minutes) if s.shift_pence_per_min > late_cheap >= 0 else 0
+        late_dim = None
+        if allowance:
+            zero_cb = routing.RegisterTransitCallback(lambda i, j: 0)
+            routing.AddDimension(zero_cb, 2 * DAY_MINUTES, 2 * DAY_MINUTES, False, "Late")
+            late_dim = routing.GetDimensionOrDie("Late")
 
         # cost per carer, in pence: paid travel time + mileage + continuity penalty
         cost_cb: dict[str, int] = {}
@@ -226,6 +360,20 @@ def solve_day(
             if carer.id not in cost_cb:
                 cost_cb[carer.id] = routing.RegisterTransitMatrix(cost_matrix[carer.id])
             routing.SetArcCostEvaluatorOfVehicle(cost_cb[carer.id], vi)
+        # a fixed cost for using a carer on the day, shared by their blocks that day: a day outside
+        # their usual days (off_pattern), plus day_spread_pence for each day they have already
+        # worked this week (when they have a days limit), so days are rotated and a carer's last
+        # days are not all spent early in the week. Neither outweighs filling a visit.
+        for cid, ids in by_carer.items():
+            carer = problem.carer_by_id[cid]
+            spread = s.day_spread_pence * days_worked.get(cid, 0) if carer.max_days_week < 7 else 0
+            off = [vi for vi in ids if vehicles[vi][1].off_pattern]
+            for vi in ids:
+                fixed = spread // len(ids)
+                if vi in off and s.off_pattern_day_pence > 0:
+                    fixed += s.off_pattern_day_pence // len(off)
+                if fixed:
+                    routing.SetFixedCostOfVehicle(fixed, vi)
 
         # work minutes, capped by remaining weekly maximum, softly balanced
         work_cb = routing.RegisterUnaryTransitVector(counted)
@@ -247,6 +395,7 @@ def solve_day(
 
         # stops: time windows, allowed carers, optional
         first_slot: dict[str, int] = {}
+        previous_slots: dict[str, list[int]] = {}
         for k, (visit, slot) in enumerate(stops):
             idx = manager.NodeToIndex(n_veh + k)
             pin = pins.get(visit.id)
@@ -257,11 +406,37 @@ def solve_day(
                 )
             else:
                 time_dim.CumulVar(idx).SetRange(visit.earliest, visit.latest)
+            # a moved visit starts on the time step (the coordinator books on the quarter-hour);
+            # the booked start stays allowed even when it is off the grid. Time-critical
+            # visits (window 0) have a single value already.
+            step = s.time_step_minutes
+            if step > 1 and visit.window > 0 and visit.id not in (free_starts or ()):
+                var = time_dim.CumulVar(idx)
+                lo, hi = var.Min(), var.Max()
+                keep = {t for t in range(-(-lo // step) * step, hi + 1, step)}
+                for booked in (visit.start, pin.start if pin else None):
+                    if booked is not None and lo <= booked <= hi:
+                        keep.add(booked)
+                if allowance and (visit.id not in (free_starts or ())):
+                    # a late arrival is not a retime, so it may sit off the grid
+                    for t in range(visit.start + 1, visit.start + allowance + 1):
+                        if lo <= t <= hi:
+                            keep.add(t)
+                if keep:
+                    var.SetValues(sorted(keep))
             # moving a visit off its booked start costs pence per minute (same units as
             # the arc costs); a double-up is charged once, on its first stop
-            if s.shift_pence_per_min > 0 and visit.window > 0 and not pin and slot == 0:
-                time_dim.SetCumulVarSoftUpperBound(idx, visit.start, s.shift_pence_per_min)
-                time_dim.SetCumulVarSoftLowerBound(idx, visit.start, s.shift_pence_per_min)
+            if visit.window > 0 and slot == 0 and (not pin or pin.prefer_booked_start):
+                shift_cost = max(1, s.shift_pence_per_min) if pin else s.shift_pence_per_min
+                if shift_cost:
+                    if late_dim is not None and shift_cost > late_cheap:
+                        solver.Add(late_dim.CumulVar(idx) == time_dim.CumulVar(idx))
+                        if late_cheap:
+                            time_dim.SetCumulVarSoftUpperBound(idx, visit.start, late_cheap)
+                        late_dim.SetCumulVarSoftUpperBound(idx, visit.start + allowance, shift_cost - late_cheap)
+                    else:
+                        time_dim.SetCumulVarSoftUpperBound(idx, visit.start, shift_cost)
+                    time_dim.SetCumulVarSoftLowerBound(idx, visit.start, shift_cost)
             # -1 means "not served"; otherwise only the allowed vehicles
             routing.VehicleVar(idx).SetValues([-1] + allowed[k])
             for vi in allowed[k]:
@@ -274,19 +449,22 @@ def solve_day(
                     solver.Add(assigned_here <= ends_in_time)
             # visits already in the plan (pinned) must never be dropped to cover others
             routing.AddDisjunction([idx], s.unfilled_penalty * (10 if pin else 1))
-            if pin and pin.required:
+            if (pin and pin.required) or visit.id in required_visits:
                 solver.Add(routing.ActiveVar(idx) == 1)
             if slot == 0:
                 first_slot[visit.id] = idx
             else:  # second carer: same start, different carer
                 a = first_slot[visit.id]
                 solver.Add(time_dim.CumulVar(idx) == time_dim.CumulVar(a))
-                solver.Add(
-                    abs(routing.VehicleVar(idx) - routing.VehicleVar(a))
-                    >= routing.ActiveVar(a) * routing.ActiveVar(idx)
-                )
+                for previous in previous_slots[visit.id]:
+                    for vehicle_ids in by_carer.values():
+                        solver.Add(
+                            solver.IsMemberVar(routing.VehicleVar(idx), vehicle_ids)
+                            + solver.IsMemberVar(routing.VehicleVar(previous), vehicle_ids) <= 1
+                        )
                 if strict_pairs:
                     solver.Add(routing.ActiveVar(idx) == routing.ActiveVar(a))
+            previous_slots.setdefault(visit.id, []).append(idx)
 
         # a client's visits that did not overlap as booked must not overlap once moved: keep the
         # booked order, and the later starts no earlier than the earlier ends (when both are
@@ -365,10 +543,33 @@ def solve_day(
     params.local_search_metaheuristic = routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
 
     # pass 1: find a plan, double-ups may end up half-filled
+    def vehicles_ok(k: int, carer_id: str) -> bool:
+        return any(vehicles[vi][0].id == carer_id for vi in allowed[k])
+
     manager, routing, time_dim = build(strict_pairs=False)
     params.time_limit.FromSeconds(max(1, seconds // 2))
     solution = None
-    if initial:
+    if seed:
+        taken: set[int] = set()
+        start_routes = []
+        for carer, block in vehicles:
+            route = []
+            for vid, at in sorted(seed.get(carer.id, []), key=lambda x: x[1]):
+                if not block.start <= at <= block.end:
+                    continue
+                k = next(
+                    (k for k, (v, _) in enumerate(stops)
+                     if v.id == vid and k not in taken and vehicles_ok(k, carer.id)), None,
+                )
+                if k is not None:
+                    taken.add(k)
+                    route.append(manager.NodeToIndex(n_veh + k))
+            start_routes.append(route)
+        routing.CloseModelWithParameters(params)
+        seeded = routing.ReadAssignmentFromRoutes(start_routes, True)
+        if seeded is not None:
+            solution = routing.SolveFromAssignmentWithParameters(seeded, params) or seeded
+    elif initial:
         start_routes = []
         for carer, block in vehicles:
             route = []
@@ -448,7 +649,8 @@ def solve_day(
             result.unfilled[visit.id] = explain_unfilled(problem, visit)
     for route in result.routes.values():
         route.sort(key=lambda st: st.start)
-    return result
+    gaps = {visit.id for visit, _ in stops if visit.id not in result.assigned}
+    return result, gaps
 
 
 def _counted(problem: Problem, stops: list[Stop]) -> int:
@@ -517,6 +719,7 @@ def _plan_week(
     seconds_per_day: int,
     reservations: dict[str, _CapacityReservation],
     progress=None,
+    required_visits: set[str] | None = None,
 ) -> list[DayResult]:
     used: dict[str, int] = {}
     worked: dict[str, int] = {}
@@ -529,7 +732,8 @@ def _plan_week(
             if day < reservation.day:
                 minutes_before[cid] = used.get(cid, 0) + reservation.minutes
                 days_before[cid] = worked.get(cid, 0) + reservation.days
-        res = solve_day(problem, day, minutes_before, seconds_per_day, not_before=not_before, days_worked=days_before)
+        res = solve_day(problem, day, minutes_before, seconds_per_day, not_before=not_before,
+                        days_worked=days_before, required_visits=required_visits)
         _record_work(problem, res, used, worked)
         not_before = _rest_after(problem, res)
         results.append(res)
@@ -554,6 +758,204 @@ def solve_week(problem: Problem, seconds_per_day: int = 10, progress=None, trave
     covered = {vid for day in week for vid in day.assigned}
     retry_covered = {vid for day in retry for vid in day.assigned}
     return retry if covered < retry_covered else week
+
+
+def _validate_day(
+    problem: Problem, day: int, used: dict[str, int], worked: dict[str, int],
+    rest: dict[str, int], seconds: int,
+) -> DayResult:
+    """Keep the coordinator's bookings for one day where they are feasible.
+
+    Pins are soft (a conflicting booking may be dropped rather than make the day
+    infeasible). The search starts from the coordinator's own routes: one per carer, their
+    booked visits in booked order, so a feasible chain is kept rather than rebuilt.
+    """
+    booked = [v for v in problem.visits if v.day == day
+              and len(set(v.current_carers)) == v.carers_needed
+              and len(v.current_carers) == v.carers_needed]
+    subset = replace(problem, visits=booked)
+    pins = {
+        v.id: Pin(list(v.current_carers), v.start, v.window, prefer_booked_start=True)
+        for v in booked
+    }
+    seed: dict[str, list[str]] = {}
+    for v in sorted(booked, key=lambda v: (v.start, v.id)):
+        for cid in v.current_carers:
+            seed.setdefault(cid, []).append(v.id)
+    try:
+        result = solve_day(subset, day, used, seconds, pins=pins, days_worked=worked,
+                           not_before=rest, initial=seed, keep_booked_short_blocks=True)
+    except RuntimeError:  # a seed the solver cannot use: start from scratch
+        result = solve_day(subset, day, used, seconds, pins=pins, days_worked=worked,
+                           not_before=rest, keep_booked_short_blocks=True)
+    for visit in problem.visits:
+        if visit.day == day and visit.id not in result.assigned:
+            result.unfilled.setdefault(visit.id, explain_unfilled(problem, visit))
+    return result
+
+
+def _fits_carried_state(
+    problem: Problem, res: DayResult, used: dict[str, int], worked: dict[str, int],
+    rest: dict[str, int],
+) -> bool:
+    """Would this day's plan still respect weekly minutes, days and rest after earlier days?"""
+    for cid, stops in res.routes.items():
+        if not stops:
+            continue
+        carer = problem.carer_by_id[cid]
+        if used.get(cid, 0) + _counted(problem, stops) > carer.max_minutes_week:
+            return False
+        if worked.get(cid, 0) >= carer.max_days_week:
+            return False
+        if min(st.start for st in stops) < rest.get(cid, 0):
+            return False
+    return True
+
+
+def solve_improve_week(
+    problem: Problem, seconds_per_day: int = 10, progress=None, travel=None,
+) -> tuple[list[DayResult], list[DayResult]]:
+    """Validate coordinator cover, recover gaps, then polish a feasible incumbent.
+
+    Bounded to four seven-day sweeps, each day using solve_day's search budget
+    (minimum two seconds). This is a conservative local search, not a proof of
+    maximum weekly coverage. Validation may discard conflicting bookings rather
+    than find the largest feasible subset. Every accepted replacement preserves
+    every already-covered booking ID, including newly recovered cover.
+    """
+    if travel is not None:
+        problem.travel = travel
+    used: dict[str, int] = {}
+    worked: dict[str, int] = {}
+    rest: dict[str, int] = {}
+    validated = []
+    for day in range(7):
+        result = _validate_day(problem, day, used, worked, rest, seconds_per_day)
+        validated.append(result)
+        _record_work(problem, result, used, worked)
+        rest = _rest_after(problem, result)
+        if progress:
+            progress(day, result)
+
+    week = list(validated)
+    reservations = _reserve_for_unfilled(problem, week)
+    if reservations:
+        # Recover day by day. Each day is re-solved with the capacity reservations, keeping every
+        # visit validated for it, carrying weekly minutes, days and rest from the days before.
+        # An earlier day may gain nothing itself yet free a carer for a later one, so recovered
+        # days are kept up to the last day that gains; after that every day goes back to its
+        # validated plan (re-validated if the carried state no longer fits it).
+        used, worked, rest = {}, {}, {}
+        tentative: list[DayResult] = []
+        gains: list[bool] = []
+        for day in range(7):
+            fallback = validated[day]
+            if not _fits_carried_state(problem, fallback, used, worked, rest):
+                fallback = _validate_day(problem, day, used, worked, rest, seconds_per_day)
+            minutes_before, days_before = used.copy(), worked.copy()
+            for cid, reservation in reservations.items():
+                if day < reservation.day:
+                    minutes_before[cid] = used.get(cid, 0) + reservation.minutes
+                    days_before[cid] = worked.get(cid, 0) + reservation.days
+            chosen, gained = fallback, False
+            try:
+                candidate = solve_day(
+                    problem, day, minutes_before, seconds_per_day, not_before=rest,
+                    days_worked=days_before, required_visits=set(fallback.assigned),
+                    keep_booked_short_blocks=True)
+            except RuntimeError:
+                fallback.recovery = "rejected: solver failed"
+            else:
+                if set(fallback.assigned) <= set(candidate.assigned):
+                    chosen = candidate
+                    # A gain is measured against the original validated day, so a day that only
+                    # wins back bookings lost to re-validation does not count as recovery.
+                    gained = (set(validated[day].assigned) <= set(candidate.assigned)
+                              and len(candidate.assigned) > len(validated[day].assigned))
+                else:
+                    fallback.recovery = "rejected: solver failed"
+            tentative.append(chosen)
+            gains.append(gained)
+            _record_work(problem, chosen, used, worked)
+            rest = _rest_after(problem, chosen)
+        last_gain = max((d for d in range(7) if gains[d]), default=-1)
+        used, worked, rest = {}, {}, {}
+        for day in range(7):
+            if day <= last_gain:
+                chosen = tentative[day]
+                if chosen is not validated[day] and not chosen.recovery:
+                    same = ({c: [(st.visit_id, st.start) for st in r] for c, r in chosen.routes.items()}
+                            == {c: [(st.visit_id, st.start) for st in r]
+                                for c, r in validated[day].routes.items()})
+                    chosen.recovery = "rejected: no gain" if same else "accepted"
+            else:
+                chosen = validated[day]
+                if not _fits_carried_state(problem, chosen, used, worked, rest):
+                    chosen = _validate_day(problem, day, used, worked, rest, seconds_per_day)
+                if tentative[day] is not validated[day] and not chosen.recovery:
+                    chosen.recovery = "rejected: no gain"
+            week[day] = chosen
+            _record_work(problem, chosen, used, worked)
+            rest = _rest_after(problem, chosen)
+
+    def priority(day):
+        gaps = [problem.visit_by_id[vid] for vid in week[day].unfilled]
+        # Days with double-ups and narrow eligibility come first; Sunday wins ties.
+        constrained = sum(
+            1 for v in gaps if sum(not carer_rule_failure(problem, c, v)
+                                    for c in problem.carers) <= v.carers_needed
+        )
+        return (any(v.carers_needed > 1 for v in gaps), constrained, day)
+
+    def cost(result):
+        travel_minutes = sum(st.travel_before for route in result.routes.values() for st in route)
+        travel_minutes += sum(t[0] for t in result.travel_home.values())
+        miles = sum(st.miles_before for route in result.routes.values() for st in route)
+        miles += sum(t[1] for t in result.travel_home.values())
+        settings = problem.settings
+        # Reporting-compatible surrogate: count each changed booking once,
+        # including arrival moves beyond the configured coordinator tolerance.
+        edits = sum(
+            set(cs) != set(problem.visit_by_id[vid].current_carers)
+            or result.starts[vid] != problem.visit_by_id[vid].start
+            for vid, cs in result.assigned.items()
+        )
+        return (edits,
+                travel_minutes * (settings.pay_pence_per_hour / 60 if settings.travel_time_paid else 0)
+                + miles * settings.mileage_pence_per_mile)
+
+    for recovery in (True, False):
+        for day in sorted(range(7), key=priority, reverse=True):
+            before = week[day]
+            if recovery and not before.unfilled:
+                continue
+            used, worked = {}, {}
+            for other in week:
+                if other.day != day:
+                    _record_work(problem, other, used, worked)
+            rest = _rest_after(problem, week[day - 1]) if day else {}
+            latest = {}
+            if day < 6:
+                for cid, stops in week[day + 1].routes.items():
+                    if stops:
+                        first = min(stops, key=lambda st: st.start)
+                        latest[cid] = max(DAY_MINUTES, DAY_MINUTES + first.start
+                                          - first.travel_before
+                                          - problem.settings.rest_after_sleep_in_minutes)
+            # A worked day already reserved elsewhere counts once, not per route.
+            try:
+                candidate = solve_day(problem, day, used, seconds_per_day,
+                                      days_worked=worked, not_before=rest,
+                                      latest_visit_end=latest,
+                                      required_visits=set(before.assigned),
+                                      keep_booked_short_blocks=True)
+            except RuntimeError:
+                continue
+            old_ids, new_ids = set(before.assigned), set(candidate.assigned)
+            if old_ids <= new_ids and (old_ids < new_ids or cost(candidate) < cost(before)):
+                candidate.recovery = before.recovery
+                week[day] = candidate
+    return week, validated
 
 
 def cover_absence(

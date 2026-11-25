@@ -41,7 +41,7 @@ export interface NoteRow {
   client: string;
   bookingType: string;
   bookingId: string;
-  kind: "time_within_tolerance" | "time_note";
+  kind: "time_within_tolerance" | "time_note" | "late_arrival";
   note: string;
 }
 
@@ -137,11 +137,11 @@ export function buildWorksheet(result: RunResult): Worksheet {
     bookedEnd: byBooking.get(n.booking_id) ? hhmm(byBooking.get(n.booking_id)!.v.preferred_start + byBooking.get(n.booking_id)!.v.duration) : n.booked_start,
     plannedStart: n.new_start,
     shift: Math.abs(toM(n.new_start) - toM(n.booked_start)),
-    toleranceNote: n.kind === "time_within_tolerance" ? `within ${result.arrival_tolerance_minutes ?? 15} min – no edit needed` : "tight gap – check",
+    toleranceNote: n.kind === "late_arrival" ? `arrives ${n.late_minutes ?? 0} min late – no edit needed` : n.kind === "time_within_tolerance" ? `within ${result.arrival_tolerance_minutes ?? 15} min – no edit needed` : "tight gap – check",
     client: clientName.get(n.client_ref) ?? n.client_ref,
     bookingType: byBooking.get(n.booking_id)?.v.booking_type ?? "",
     bookingId: n.booking_id,
-    kind: n.kind === "time_within_tolerance" ? "time_within_tolerance" : "time_note",
+    kind: n.kind === "late_arrival" ? "late_arrival" : n.kind === "time_within_tolerance" ? "time_within_tolerance" : "time_note",
     note: n.reason,
   }));
   notes.sort((a, b) => a.date.localeCompare(b.date) || a.carer.localeCompare(b.carer) || a.bookedTime.localeCompare(b.bookedTime));

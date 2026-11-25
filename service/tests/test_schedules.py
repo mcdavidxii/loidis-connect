@@ -144,6 +144,38 @@ def test_settings_version_two_round_trip_and_old_files(files):
     assert old.to_dict()["client_schedules"] == {}
 
 
+def test_suggested_time_round_trip_and_old_files_load(files):
+    d = schedules_settings(files, confirm=True)
+    v0 = d["client_schedules"]["api-C01"]["visits"][0]
+    assert "suggested_start" not in v0  # old files carry neither field
+    s = SettingsFile.from_dict(d)
+    v = s.client_schedules["api-C01"].visits[0]
+    assert v.suggested_start is None and v.suggested_reason is None
+    assert "suggested_start" not in v.to_dict() and "suggested_reason" not in v.to_dict()
+    v0["suggested_start"] = "10:44"
+    v0["suggested_reason"] = "Shared-carer clash with another client's Morning Visit on Monday"
+    s2 = SettingsFile.from_dict(d)
+    out = s2.client_schedules["api-C01"].visits[0].to_dict()
+    assert out["suggested_start"] == "10:44" and out["start"] == v0["start"] and out["suggested_reason"].startswith("Shared-carer")
+    assert SettingsFile.from_dict(s2.to_dict()).to_dict() == s2.to_dict()
+    d["client_schedules"]["api-C01"]["visits"][0]["suggested_start"] = "25:00"
+    with pytest.raises(ServiceError):
+        SettingsFile.from_dict(d)
+
+
+def test_drafts_use_the_usual_start_not_the_suggestion(files):
+    d = schedules_settings(files, confirm=True)
+    v0 = d["client_schedules"]["api-C01"]["visits"][0]
+    usual = v0["start"]
+    v0["suggested_start"] = "03:17"
+    v0["suggested_reason"] = "Shared-carer clash with another client's Morning Visit on Monday"
+    bs, _ = scheduled_bookings(SettingsFile.from_dict(d), date(2026, 11, 23))
+    mine = [b for b in bs if b.client_id == "api-C01"]
+    h, m = usual.split(":")
+    assert mine and all(b.start != 3 * 60 + 17 for b in mine)
+    assert any(b.start == int(h) * 60 + int(m) for b in mine)
+
+
 def test_bad_schedules_are_counted_not_echoed(files):
     d = schedules_settings(files)
     d["client_schedules"]["api-C03"]["visits"][0]["fortnight_anchor"] = "2026-10-27"  # not a Monday
@@ -201,6 +233,25 @@ def test_draft_run_result(client, draft):
     assert "clients have no schedule yet, so they are not in this draft" in w["schedule_missing"]
     assert any(n["code"] == "clients_suspended" for n in res["notices"])
     assert res["changes"] == [] and res["change_summary"] is None
+
+
+def test_draft_run_for_a_past_week(client, files, draft):
+    past = "2026-10-12"  # a Monday six weeks before DRAFT_WEEK (same fortnight, so the fortnightly client is in)
+    assert date.fromisoformat(past).weekday() == 0
+    r = client.post("/runs", data={"source": "schedules", "week_start": past, "mode": "new"},
+                    files={"settings": ("s.json", draft["settings"], "application/json"),
+                           "client_list": ("c.csv", CLIENT_LIST, "text/csv")})
+    assert r.status_code == 201, r.text
+    body = wait_done(client, r.json()["run_id"])
+    assert body["status"] == "done", body
+    res = body["result"]
+    assert res["draft"] is True
+    assert {t["week_start"] for t in res["teams"].values()} == {past}
+    days = {v["day"] for t in res["teams"].values() for v in t["visits"]}
+    assert days and days <= set(range(7))  # visit days are offsets from the (past) Monday
+    rows = list(csv.DictReader(io.StringIO(client.get(f"/runs/{r.json()['run_id']}/export/allocation.csv").content.decode("utf-8-sig"))))
+    dates = {x["Date"] for x in rows}
+    assert rows and all(d[-4:] == "2026" and d[3:5] == "10" for d in dates), dates
 
 
 def test_draft_exports_say_not_generated_yet(client, draft):
@@ -396,7 +447,7 @@ def test_slot_values_are_median_start_most_common_duration_and_carers(client):
         _rows("C01", [(0, 0, 20)], dur=30, need=1), _rows("C01", [(1, 0, 0)], dur=45, need=2),
         _rows("C01", [(2, 0, 25)], dur=45, need=1), _rows("C01", [(3, 0, 0)], dur=30, need=2)]
     v = _learn_rows(client, rows)["schedules"]["api-C01"]["visits"][0]
-    assert v["start"] == "08:10" and v["duration_min"] == 45 and v["carers_needed"] == 2  # ties: longer, higher
+    assert v["start"] == "08:10" and v["duration_min"] == 30 and v["carers_needed"] == 2  # ties: the latest week
 
 
 def test_slot_missing_in_one_of_three_weeks_is_weekly_and_fortnightly_needs_four_weeks(client):
@@ -493,16 +544,16 @@ def test_weekly_visit_with_same_parity_retimings_does_not_gain_fortnightly_visit
         for start, minutes in [("09:15", 555), ("09:50", 590), ("10:15", 615)]]
 
 
-@pytest.mark.parametrize("weekly_weeks", [[], [0, 1, 3, 4, 5, 6, 7, 8]])
+@pytest.mark.parametrize("weekly_weeks", [[], [0, 1, 2, 3, 4, 5, 6, 7]])
 def test_fortnightly_visit_survives_without_weekly_baseline_or_with_one_shared_date(weekly_weeks):
     from loidis_service.schedules import learn as learn_schedule
 
     monday = date(2026, 8, 31)
-    # Weeks 2 and 4 establish the alternate time. The weekly visit shares only
-    # week 4, which is sufficient evidence of a genuinely additional visit.
+    # Weeks 6 and 8 (inside the last four weeks) establish the alternate time. The weekly visit shares only
+    # week 6, which is sufficient evidence of a genuinely additional visit.
     rows = [{"client": "C01", "date": monday + timedelta(weeks=i, days=2), "start": start,
              "duration": 30, "type": "Morning Visit", "need": 1, "cancelled": False}
-            for start, indices in [(555, weekly_weeks), (615, [2, 4])] for i in indices]
+            for start, indices in [(555, weekly_weeks), (615, [6, 8])] for i in indices]
     # Supply the whole observed window even when this client is only fortnightly.
     rows += [{"client": "C02", "date": monday + timedelta(weeks=i), "start": 480,
               "duration": 30, "type": "Morning Visit", "need": 1, "cancelled": False}
@@ -821,3 +872,76 @@ def test_fortnightly_evidence_counts_weeks_seen_and_expected(client):
     assert out["visit_evidence"]["api-C01"][v["id"]] == {"weeks_seen": 3, "weeks_expected": 4}
     assert "evidence" not in v
     assert "api-C02" not in out["visit_evidence"]
+
+
+# --------------------------------------------------------------------------- recent weeks rule
+def _wk_rows(cid, weeks, day=1, start=480, dur=30, need=1, typ="Morning Visit"):
+    d0 = fake_data.SCHEDULE_WEEKS[0]
+    return [{"client": cid, "date": d0 + timedelta(weeks=w, days=day), "start": start, "duration": dur,
+             "type": typ, "need": need, "cancelled": False} for w in weeks]
+
+
+def _learn_weeks(client, n_weeks, *row_sets):
+    """One file per week; an anchor client C12 is booked every week so every week is covered."""
+    rows = [r for rs in row_sets for r in rs] + _wk_rows("C12", range(n_weeks), day=0, start=600)
+    files = []
+    d0 = fake_data.SCHEDULE_WEEKS[0]
+    for w in range(n_weeks):
+        lo, hi = d0 + timedelta(weeks=w), d0 + timedelta(weeks=w + 1)
+        files.append(fake_data.rows_csv([r for r in rows if lo <= r["date"] < hi]).encode())
+    return learn(client, files=files, client_list=None).json()
+
+
+def _visits(out, cid):
+    return out["schedules"].get(cid, {}).get("visits", [])
+
+
+def test_visit_started_three_weeks_ago_is_learned_as_recent(client):
+    out = _learn_weeks(client, 10, _wk_rows("C01", [7, 8, 9]), _wk_rows("C02", range(10), day=2))
+    v = _visits(out, "api-C01")
+    assert len(v) == 1 and v[0]["days"] == ["tue"] and v[0]["repeat"] == "weekly"
+    assert out["visit_rules"]["api-C01"][v[0]["id"]]["rule"] == "recent"
+    assert out["visit_rules"]["api-C02"]["v1"]["rule"] == "long-run"
+    assert out["counts"]["recent_only"] == 1 and out["notes"] == [] and len(out["recent_weeks"]) == 4
+
+
+def test_two_of_last_four_and_under_half_overall_is_not_learned(client):
+    out = _learn_weeks(client, 10, _wk_rows("C01", [6, 9]))
+    assert _visits(out, "api-C01") == [] and out["counts"]["possibly_ended"] == 0
+
+
+def test_long_run_visit_absent_from_last_four_weeks_is_possibly_ended(client):
+    out = _learn_weeks(client, 10, _wk_rows("C01", range(0, 6)))
+    assert _visits(out, "api-C01") == []
+    pe = out["possibly_ended"]["api-C01"]["items"]
+    assert pe == [{"day": "tue", "booking_type": "Morning Visit", "start": "08:00", "repeat": "weekly",
+                   "last_seen_week": (fake_data.SCHEDULE_WEEKS[0] + timedelta(weeks=5)).isoformat(), "weeks_seen": 6}]
+    assert out["counts"]["possibly_ended"] == 1
+
+
+def test_carers_needed_changed_in_last_four_weeks_is_learned_from_recent(client):
+    rows = _wk_rows("C01", range(0, 6), need=1) + _wk_rows("C01", range(6, 10), need=2)
+    v = _visits(_learn_weeks(client, 10, rows), "api-C01")
+    assert len(v) == 1 and v[0]["carers_needed"] == 2
+
+
+def test_start_moved_recently_is_learned_at_the_recent_time(client):
+    rows = _wk_rows("C01", range(0, 6), start=480) + _wk_rows("C01", range(6, 10), start=495)
+    v = _visits(_learn_weeks(client, 10, rows), "api-C01")
+    assert len(v) == 1 and v[0]["start"] == "08:15"
+
+
+def test_fewer_than_four_weeks_uses_the_old_rule_and_says_so(client):
+    out = _learn_weeks(client, 3, _wk_rows("C01", [0, 1, 2]), _wk_rows("C02", [2]))
+    assert len(_visits(out, "api-C01")) == 1 and _visits(out, "api-C02") == []
+    assert len(out["notes"]) == 1 and out["recent_weeks"] == [] and out["possibly_ended"] == {}
+
+
+def test_fortnightly_is_still_detected_and_flagged_when_it_has_ended(client):
+    live = _wk_rows("C01", [0, 2, 4, 6, 8])
+    out = _learn_weeks(client, 10, live)
+    v = _visits(out, "api-C01")
+    assert len(v) == 1 and v[0]["repeat"] == "fortnightly"
+    ended = _learn_weeks(client, 10, _wk_rows("C01", [0, 2, 4]))
+    assert _visits(ended, "api-C01") == []
+    assert ended["possibly_ended"]["api-C01"]["items"][0]["repeat"] == "fortnightly"

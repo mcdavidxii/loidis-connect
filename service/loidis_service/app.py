@@ -23,10 +23,13 @@ from .continuity import carer_shares_from_bookings, parse_continuity, parse_shar
 from .draftcheck import parse_draft
 from .errors import ServiceError
 from .matching import match_carers
+from .preflight import availability_preflight
 from .result import allocation_csv, changes_csv, entry_csv, filter_result, notes_csv, parse_export_filter
+from .run_access import RunGuard
 from .runs import RunStore
 from .schedules import _combine, add_clash_distances, learn, parse_client_list, scheduled_bookings
 from .settings_file import SettingsFile
+from .suggestions import suggestions_for
 
 log = logging.getLogger("loidis_service")
 
@@ -80,7 +83,8 @@ async def _files(form, name: str) -> list[bytes]:
     return out
 
 
-def create_app(store: RunStore | None = None) -> FastAPI:
+def create_app(store: RunStore | None = None, guard: RunGuard | None = None) -> FastAPI:
+    guard = guard or RunGuard()
     holder = {"store": store}
 
     @asynccontextmanager
@@ -130,8 +134,20 @@ def create_app(store: RunStore | None = None) -> FastAPI:
     async def health():
         return _json({"ok": True, "mock": False, "fake_api": config.fake_api()})
 
+    @app.post("/runs/preflight")
+    async def runs_preflight(request: Request):
+        user = guard.check(request, "read_personal")  # carer names and booked hours
+        form = await _read_form(request)
+        bookings = await _file(form, "bookings", required=True)
+        settings = await _file(form, "settings", required=True)
+        report = availability_preflight(bookings, SettingsFile.from_json(settings))
+        guard.record(user, "view", None, ["carer_names", "booked_hours"],
+                     {"carers": len(report["carers"]), "visits": report["summary"]["visits"]})
+        return _json(report)
+
     @app.post("/runs", status_code=201)
     async def create_run(request: Request):
+        user = guard.check(request, "run_engine")
         form = await _read_form(request)
         source = form.get("source") or "bookings"
         if source not in ("bookings", "schedules"):
@@ -196,6 +212,8 @@ def create_app(store: RunStore | None = None) -> FastAPI:
              "change_cost_pence": cost, "locks": locks, "source": source, "week_start": week_start,
              "client_list": client_list, "draft": draft}
         )
+        guard.record(user, "create", run.id, ["bookings", "settings"],
+                     {"files": sum(bool(x) for x in (bookings, settings, continuity, client_list, draft))})
         return _json({"run_id": run.id}, 201)
 
     @app.post("/schedules/learn")
@@ -224,6 +242,18 @@ def create_app(store: RunStore | None = None) -> FastAPI:
                 log.info("clash distances unavailable")
         return _json(result)
 
+    @app.post("/schedules/suggestions")
+    async def schedules_suggestions(request: Request):
+        """Suggested schedule changes from one real week's bookings. Nothing is applied or stored."""
+        user = guard.check(request, "read_personal")  # booked times per client reference
+        form = await _read_form(request)
+        bookings = await _file(form, "bookings", required=True)
+        settings = await _file(form, "settings", required=True)
+        result = suggestions_for(bookings, SettingsFile.from_json(settings))
+        guard.record(user, "view", None, ["client_ids", "booking_times"],
+                     {"clients": result["counts"]["clients_with_suggestions"], "bookings": result["counts"]["bookings"]})
+        return _json(result)
+
     @app.post("/validate")
     async def validate(request: Request):
         """Counts and problems for a bookings file (not in the contract; handy for tests)."""
@@ -239,46 +269,56 @@ def create_app(store: RunStore | None = None) -> FastAPI:
         return run
 
     @app.get("/runs/{run_id}")
-    async def run_state(run_id: str):
-        return _json(get_run(run_id).state())
+    async def run_state(request: Request, run_id: str):
+        user = guard.check(request, "read_personal")
+        state = get_run(run_id).state()
+        if "result" in state:  # progress polls carry no personal data; the result does
+            guard.record(user, "view", run_id, ["rota_result"], _result_counts(state["result"]))
+        return _json(state)
 
     @app.delete("/runs/{run_id}")
-    async def delete_run(run_id: str):
+    async def delete_run(request: Request, run_id: str):
+        user = guard.check(request, "run_engine")
         if not runs().delete(run_id):
             raise ServiceError("Run not found (it may have been deleted).", 404)
+        guard.record(user, "delete", run_id, [], {})
         return _json({"deleted": True})
+
+    def _result_counts(result) -> dict[str, int]:
+        return {"visits": int(result.get("comparison", {}).get("engine", {}).get("visits", 0)), "changes": len(result.get("changes", []))}
+
+    def _export(request: Request, run_id: str, kind: str):
+        """Role check, the run's finished result, and the audit entry for one export."""
+        user = guard.check(request, "export_data")
+        run = get_run(run_id)
+        if run.result is None:
+            raise ServiceError("No result yet.", 409)
+        guard.record(user, "export", run_id, [kind], _result_counts(run.result))
+        return run
 
     def _filtered(result, teams, clients, carers, days, changes_only):
         return filter_result(result, parse_export_filter(result, teams, clients, carers, days, changes_only))
 
     @app.get("/runs/{run_id}/export/allocation.csv")
-    async def export_allocation(run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
-        run = get_run(run_id)
-        if run.result is None:
-            raise ServiceError("No result yet.", 409)
+    async def export_allocation(request: Request, run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
+        run = _export(request, run_id, "allocation_csv")
         return _download(allocation_csv(_filtered(run.result, teams, clients, carers, days, changes_only)), "allocation.csv", "text/csv", bom=True)
 
     @app.get("/runs/{run_id}/export/changes.csv")
-    async def export_changes(run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
-        run = get_run(run_id)
-        if run.result is None:
-            raise ServiceError("No result yet.", 409)
+    async def export_changes(request: Request, run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
+        run = _export(request, run_id, "changes_csv")
         return _download(changes_csv(_filtered(run.result, teams, clients, carers, days, changes_only)), "changes.csv", "text/csv", bom=True)
 
     @app.get("/runs/{run_id}/export/notes.csv")
-    async def export_notes(run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
-        run = get_run(run_id)
-        if run.result is None:
-            raise ServiceError("No result yet.", 409)
+    async def export_notes(request: Request, run_id: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
+        run = _export(request, run_id, "notes_csv")
         return _download(notes_csv(_filtered(run.result, teams, clients, carers, days, changes_only)), "notes.csv", "text/csv", bom=True)
 
     @app.get("/runs/{run_id}/export/entry-by-{view}.csv")
-    async def export_entry(run_id: str, view: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
+    async def export_entry(request: Request, run_id: str, view: str, teams: str = "", clients: str = "", carers: str = "", days: str = "", changes_only: str = ""):
         if view not in ("client", "carer"):
             raise ServiceError("Not found.", 404)
-        run = get_run(run_id)
-        if run.result is None:
-            raise ServiceError("No result yet.", 409)
+        run = _export(request, run_id, f"entry_by_{view}_csv")
         return _download(entry_csv(_filtered(run.result, teams, clients, carers, days, changes_only), view), f"entry-by-{view}.csv", "text/csv", bom=True)
 
     @app.post("/sync")

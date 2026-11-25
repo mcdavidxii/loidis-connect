@@ -85,6 +85,8 @@ export function plainNotice(x: RunNotice): string {
       return "Draft from client schedules. The bookings for this week are not generated in CareLineLive yet.";
     case "clients_suspended":
       return some(n, "1 client is suspended in CareLineLive, so they are left out.", "{n} clients are suspended in CareLineLive, so they are left out.");
+    case "off_grid_times":
+      return x.message; // "N visits use a time off the 15-minute steps so they could be covered."
     default:
       return x.message;
   }

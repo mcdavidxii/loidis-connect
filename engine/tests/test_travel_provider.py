@@ -6,7 +6,7 @@ from loidis_rota.models import Block, Carer, Client, Location, Problem, Visit
 from loidis_rota.report import build_report
 from loidis_rota.solver import solve_day, solve_week
 from loidis_rota.synthetic import generate
-from loidis_rota.travel import EstimateTravel, MatrixTravel, TravelProvider, miles, travel_minutes
+from loidis_rota.travel import MODES, EstimateTravel, MatrixTravel, TravelProvider, miles, travel_minutes
 
 
 class Flat(TravelProvider):
@@ -36,7 +36,7 @@ def test_default_is_the_estimate():
 
 def test_matrix_uses_table_for_car_and_falls_back_otherwise():
     t = MatrixTravel({(A, B): (12.4, 9.0)})
-    assert t.minutes(A, B, "car") == 12 + 3  # table minutes plus the estimate's parking overhead
+    assert t.minutes(A, B, "car") == 12 + MODES["car"][1]  # table minutes plus the estimate's parking overhead
     assert t.miles(A, B) == 9.0
     assert t.minutes(A, B, "foot") == travel_minutes(A, B, "foot")  # other modes keep the estimate
     assert t.minutes(B, A, "car") == travel_minutes(B, A, "car")  # pair not in the table: estimate
@@ -88,5 +88,5 @@ def test_close_visits_need_time_to_finish_and_travel_between_them():
     flexible = solve_day(problem, 0, {}, seconds=1)
     first_stop, second_stop = flexible.routes[carer.id]
     assert (first_stop.visit_id, second_stop.visit_id) == (first.id, second.id)
-    assert second_stop.travel_before == 3
+    assert second_stop.travel_before == MODES["car"][1]  # close clients: only the per-trip overhead
     assert second_stop.start >= first_stop.end + second_stop.travel_before

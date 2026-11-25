@@ -10,6 +10,8 @@ import { validateSettings } from "../settings";
 import { getAgency, exampleSettings, isoDate } from "./agency";
 import { runMock, sampleBookingRows } from "./engine";
 import { allocationCsvRows, buildWorksheet, changesCsvRows, notesCsvRows } from "../worksheet";
+import { mockPreflight } from "./preflight";
+import { mockSuggestions } from "./suggestions";
 
 interface StoredRun {
   created: number;
@@ -121,6 +123,16 @@ export async function handleMock(req: Request, path: string[]): Promise<Response
     if (b === "client-list.csv") return download(sampleClientListCsv(), "sample-client-list.csv", "text/csv");
   }
 
+  if (a === "schedules" && b === "suggestions" && method === "POST") {
+    const form = await req.formData().catch(() => null);
+    if (!form) return json({ error: "Expected a multipart form." }, 400);
+    const bookings = form.get("bookings");
+    const settings = await readSettings(form);
+    if (!(bookings instanceof File) || !bookings.size || !settings) return json({ error: "The bookings CSV and valid settings are required." }, 400);
+    const result = mockSuggestions(await bookings.text(), settings);
+    return typeof result === "string" ? json({ error: result }, 422) : json(result);
+  }
+
   if (a === "schedules" && b === "learn" && method === "POST") {
     const form = await req.formData().catch(() => null);
     if (!form) return json({ error: "Expected a multipart form." }, 400);
@@ -161,6 +173,16 @@ export async function handleMock(req: Request, path: string[]): Promise<Response
       },
     };
     return json(result);
+  }
+
+  if (a === "runs" && b === "preflight" && method === "POST") {
+    const form = await req.formData().catch(() => null);
+    if (!form) return json({ error: "Expected a multipart form." }, 400);
+    const bookings = form.get("bookings");
+    const settings = await readSettings(form);
+    if (!(bookings instanceof File) || !bookings.size || !settings) return json({ error: "The bookings CSV and valid settings are required." }, 400);
+    const result = mockPreflight(await bookings.text(), settings);
+    return typeof result === "string" ? json({ error: result }, 422) : json(result);
   }
 
   if (a === "runs" && !b && method === "POST") {

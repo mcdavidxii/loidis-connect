@@ -40,7 +40,9 @@ def hhmm(minutes: int) -> str:
 
 
 _DAYNAME = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-SLOT_MIN = 30  # a booking belongs to a slot if its start is within this many minutes of the slot's median
+RECENT_WEEKS = 4  # a visit is judged first on the last this-many weeks of bookings supplied
+RECENT_MIN = 3  # seen in at least this many of them: regular, even if new
+SLOT_MIN = 30 # a booking belongs to a slot if its start is within this many minutes of the slot's median
 
 
 def _mode(values: list[int]) -> int:
@@ -49,6 +51,17 @@ def _mode(values: list[int]) -> int:
     for v in values:
         c[v] += 1
     return max(c, key=lambda v: (c[v], v))
+
+
+def _recent_mode(items: list[Booking], attr: str) -> int:
+    """Most frequent value of a booking field; a tie goes to the value seen in the latest week."""
+    count: dict[int, int] = defaultdict(int)
+    latest: dict[int, date] = {}
+    for b in items:
+        v = getattr(b, attr)
+        count[v] += 1
+        latest[v] = max(latest.get(v, b.day), b.day)
+    return max(count, key=lambda v: (count[v], latest[v], v))
 
 
 def _cluster(items: list[Booking]) -> list[list[Booking]]:
@@ -234,7 +247,7 @@ def carer_weekdays(live: list[Booking], settings: SettingsFile | None) -> tuple[
 
     Booking carer names are mapped to settings carer ids by the saved name matches, else by a unique
     normalised-name match. Returns ({carer_id, weeks_supplied, weeks_worked, weekday_weeks,
-    avg_hours_per_week_worked} per carer id, number of booking names left unmatched)."""
+    avg_hours_per_week_worked, max_days_in_a_week} per carer id, number of booking names left unmatched)."""
     if settings is None:
         return [], 0
     saved = settings.saved_matches()
@@ -255,6 +268,7 @@ def carer_weekdays(live: list[Booking], settings: SettingsFile | None) -> tuple[
     weeks_supplied = len({monday_of(b.day) for b in live})
     days: dict[str, dict[int, set[date]]] = defaultdict(lambda: defaultdict(set))
     minutes: dict[str, dict[date, int]] = defaultdict(lambda: defaultdict(int))
+    by_week: dict[str, dict[date, set[int]]] = defaultdict(lambda: defaultdict(set))
     for b in live:
         wk = monday_of(b.day)
         for name in {n for n in b.carer_names if norm_name(n)}:
@@ -263,6 +277,7 @@ def carer_weekdays(live: list[Booking], settings: SettingsFile | None) -> tuple[
             cid = resolved[name]
             if cid:
                 days[cid][b.day.weekday()].add(wk)
+                by_week[cid][wk].add(b.day.weekday())
                 minutes[cid][wk] += b.duration
     unmatched = len({norm_name(n) for n, cid in resolved.items() if cid is None})
     out = []
@@ -271,7 +286,9 @@ def carer_weekdays(live: list[Booking], settings: SettingsFile | None) -> tuple[
         out.append({
             "carer_id": cid, "weeks_supplied": weeks_supplied, "weeks_worked": len(worked),
             "weekday_weeks": {DAYS[wd]: len(ws) for wd, ws in sorted(days[cid].items())},
-            "avg_hours_per_week_worked": round(sum(minutes[cid].values()) / 60 / len(worked), 1)})
+            "avg_hours_per_week_worked": round(sum(minutes[cid].values()) / 60 / len(worked), 1),
+            # the most distinct days worked in any one supplied week (for a suggested days-a-week limit)
+            "max_days_in_a_week": max(len(d) for d in by_week[cid].values())})
     return out, unmatched
 
 
@@ -289,7 +306,15 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
 
     schedules: dict[str, dict] = {}
     one_offs: list[dict] = []
-    counts = {"weekly": 0, "fortnightly": 0, "visits": 0}
+    counts = {"weekly": 0, "fortnightly": 0, "visits": 0, "possibly_ended": 0, "recent_only": 0}
+    # the last RECENT_WEEKS Mondays covered; with fewer weeks uploaded the older rules apply unchanged
+    recent: set[date] = set(weeks[-RECENT_WEEKS:]) if n_weeks >= RECENT_WEEKS else set()
+    notes: list[str] = []
+    if not recent:
+        notes.append(f"Only {n_weeks} week(s) of bookings were supplied (fewer than {RECENT_WEEKS}), so the "
+                     "recent-weeks rule was not used: visits are learned from all weeks supplied.")
+    possibly_ended: dict[str, dict] = {}
+    visit_rules: dict[str, dict[str, dict]] = {}
     irregular = 0
     period_changes: list[dict] = []
     display: dict[str, str] = {}
@@ -302,6 +327,7 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
         display[cid] = short_client_name(next((b.client_name for b in bs if b.client_name), "")) or refs[cid]
         base_c = {"client_id": cid, "client_ref": refs[cid], "display_name": display[cid]}
         merged: dict[tuple, dict] = {}
+        ended: list[tuple] = []  # (weekday, booking type, start, weeks present, repeat) for possibly-ended visits
         observed_start_times: list[dict] = []
         by_slot: dict[tuple[int, str], list[Booking]] = defaultdict(list)
         for b in bs:
@@ -319,11 +345,14 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                 present: dict[date, list[date]] = defaultdict(list)
                 for b in sl:
                     present[monday_of(b.day)].append(b.day)
-                starts = sorted(b.start for b in sl)
-                med = statistics.median(starts)
+                # start, length and carers needed come from the recent weeks when the slot has any
+                # bookings there (most frequent value; a tie goes to the latest week), else from all
+                basis = [b for b in sl if monday_of(b.day) in recent] if recent else []
+                basis = basis or sl
+                med = statistics.median(sorted(b.start for b in basis))
                 start = (int(round(med / ROUND_MIN)) * ROUND_MIN) % 1440
-                dur = _mode([b.duration for b in sl])
-                need = _mode([b.expected for b in sl])
+                dur = _recent_mode(basis, "duration")
+                need = _recent_mode(basis, "expected")
                 infos.append((sl, present, start, dur, need))
             # A recurring time on both week parities establishes a weekly visit. Other
             # clusters can be retimings of that visit; only a shared booking date is
@@ -367,6 +396,9 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                 wk = [w for w in weeks if w >= pw[0]] if replaced else weeks
                 repeat, anchor = None, None
                 retimed_weekly = False
+                rule = "long-run"
+                recent_n = sum(1 for w in pw if w in recent) if recent else 0
+                half_rule = len(pw) * 2 >= len(wk)  # at least half the weeks counted (rounded up)
                 # fortnightly: 4+ weeks counted, in 2+ weeks all the same parity and none of the other
                 if single_later:
                     pass  # one week at a new time after a regular one: listed, not added
@@ -377,9 +409,19 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                         and not dates & baseline for baseline in weekly_dates)
                     if not retimed_weekly:
                         repeat, anchor = "fortnightly", pw[0]
-                elif len(pw) * 2 >= len(wk):  # at least half the weeks counted (rounded up)
+                        if recent and recent_n == 0:  # none of the recent weeks: not planned, check it
+                            repeat, anchor = None, None
+                            ended.append((wd, btype, start, pw, "fortnightly"))
+                            continue
+                elif recent and recent_n >= RECENT_MIN:
                     repeat = "weekly"
-                classified.append((sl, present, start, dur, need, repeat, anchor, retimed_weekly))
+                    rule = "long-run" if half_rule else "recent"
+                elif half_rule:
+                    if recent and recent_n == 0:  # regular over the long run but gone in the recent weeks
+                        ended.append((wd, btype, start, pw, "weekly"))
+                        continue
+                    repeat = "weekly"
+                classified.append((sl, present, start, dur, need, repeat, anchor, retimed_weekly, rule, recent_n))
 
             # Shorter windows after a phased move can make two replacement times
             # qualify as weekly. Keep the better-supported candidate unless a
@@ -398,7 +440,7 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                 else:
                     selected_weekly_dates.append(dates)
 
-            for i, (sl, present, start, dur, need, repeat, anchor, retimed_weekly) in enumerate(classified):
+            for i, (sl, present, start, dur, need, repeat, anchor, retimed_weekly, rule, recent_n) in enumerate(classified):
                 if repeat == "fortnightly":
                     dates = {b.day for b in sl}
                     if any(max(dates) >= min(baseline) and max(baseline) >= min(dates)
@@ -427,6 +469,7 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                     continue
                 m = merged.setdefault((start, dur, btype, need, repeat, anchor), {"days": set()})
                 m["days"].add(wd)
+                m.setdefault("rules", []).append((rule, recent_n))
                 if repeat == "fortnightly":
                     expected = sum(1 for w in weeks if w >= anchor and (w - anchor).days % 14 == 0)
                     m.setdefault("evidence", []).append((len(present), expected))
@@ -448,8 +491,21 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                 # the least supported day of the visit decides
                 seen, expected = min(m["evidence"], key=lambda e: (e[0] - e[1], e[0]))
                 evidence[f"v{i}"] = {"weeks_seen": seen, "weeks_expected": expected}
+            # which rule qualified the visit; "recent" = only the recent-weeks rule (the least supported day)
+            rules = m["rules"]
+            rule_ = "recent" if any(r == "recent" for r, _ in rules) else "long-run"
+            counts["recent_only"] += rule_ == "recent"
+            visit_rules.setdefault(cid, {})[f"v{i}"] = {
+                "rule": rule_, "recent_weeks_seen": min(n for _, n in rules) if recent else None}
         if evidence:
             visit_evidence[cid] = evidence
+        if ended:
+            ended.sort(key=lambda e: (e[0], e[1], e[2]))
+            possibly_ended[cid] = {**base_c, "items": [
+                {"day": DAYS[wd], "booking_type": btype, "start": hhmm(st), "repeat": rp,
+                 "last_seen_week": max(pw).isoformat(), "weeks_seen": len(pw)}
+                for wd, btype, st, pw, rp in ended]}
+            counts["possibly_ended"] += len(ended)
         if visits:
             # Preserve evidence across imports without affecting the selected visit pattern.
             previous = settings.client_schedules.get(cid) if settings else None
@@ -503,13 +559,17 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
         "one_offs": one_offs,
         "client_activity": client_activity,
         "visit_evidence": visit_evidence,
+        "visit_rules": visit_rules,
+        "possibly_ended": possibly_ended,
+        "notes": notes,
+        "recent_weeks": [w.isoformat() for w in sorted(recent)],
         "flags": flags,
         "carer_links": shared_carer_links(retained_slots),
         "counts": {
             "weeks": n_weeks, "bookings": len(live), "clients": len(by_client), "schedules": len(schedules),
             "visits": counts["visits"], "weekly": counts["weekly"], "fortnightly": counts["fortnightly"],
             "one_offs": len(one_offs), "irregular": irregular, "changed_in_period": len(period_changes),
-            "flags": len(flags),
+            "flags": len(flags), "possibly_ended": counts["possibly_ended"], "recent_only": counts["recent_only"],
         },
     }
 

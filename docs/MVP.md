@@ -117,7 +117,8 @@ Schedules can drift from reality, so the draft is a head start, not the rota; th
 3. **Check settings:** confirm or update carers' working hours and the rules (most weeks
    nothing changes; the app shows what is new or missing). Download the updated settings
    file and keep it.
-4. **Run:** choose New rota or Improve my rota and run.
+4. **Run:** choose New rota or Improve my rota. For Improve, review booked carers against
+   the saved working days and weekly limits by branch before planning.
 5. **Review:** compare with the current rota; look at unfilled visits, hours per carer,
    travel and continuity; lock or change anything and re-run.
 6. **Export:** download the allocation (New rota) or the changes list (Improve my rota)

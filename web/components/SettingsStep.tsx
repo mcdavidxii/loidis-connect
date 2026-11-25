@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { DEFAULT_MAX_DAYS_WEEK, DEFAULT_WEEKLY_MAX_HOURS, hasAnyHours, isAnyTime, settingsToJson, settingsWarnings } from "@/lib/settings";
+import { DEFAULT_MAX_DAYS_WEEK, MAX_SUGGESTED_DAYS_WEEK, DEFAULT_WEEKLY_MAX_HOURS, MOVE_COST_BALANCE, MOVE_COST_KEEP_TIME, hasAnyHours, isAnyTime, moveCostChoice, settingsToJson, settingsWarnings } from "@/lib/settings";
 import { DAYS, DAY_LABELS, type DayKey, type HoursBlock, type SettingsCarer, type SettingsClient } from "@/lib/types";
 import { areaLabel } from "@/lib/areas";
 import { WORKING_DAYS_TEMPLATE, applyWorkingDays, matchWorkingDays, parseWorkingDaysCsv, suggestWorkingDays, type WorkingDaysMatch } from "@/lib/workingDays";
@@ -262,6 +262,7 @@ function SuggestWorkingDays() {
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [flexibleTicked, setFlexibleTicked] = useState<Set<string>>(new Set());
   const [applied, setApplied] = useState<number | null>(null);
+  const [limitTicked, setLimitTicked] = useState<Set<string>>(new Set());
 
   const entries = useMemo(() => new Map((learned?.carer_weekdays ?? []).map((e) => [e.carer_id, e])), [learned]);
   const rows = settings.carers.map((c) => {
@@ -269,6 +270,15 @@ function SuggestWorkingDays() {
     return { c, e, s: e ? suggestWorkingDays(e, c.max_days_week ?? DEFAULT_MAX_DAYS_WEEK) : null };
   });
   const usable = rows.filter((r) => r.s && r.s.days.length > 0);
+  // Days a week: the most days the carer worked in any supplied week, at most 6, where it differs from the limit now.
+  const limits = rows.flatMap((r) => {
+    const seen = r.e?.max_days_in_a_week;
+    if (!r.c.active || !seen) return [];
+    const suggested = Math.min(MAX_SUGGESTED_DAYS_WEEK, seen);
+    const current = r.c.max_days_week ?? DEFAULT_MAX_DAYS_WEEK;
+    return suggested === current ? [] : [{ c: r.c, suggested, current, seen }];
+  });
+  const limitsChosen = limits.filter((l) => limitTicked.has(l.c.id));
   const flexible = rows.filter((r) => r.c.active && !hasAnyHours(r.c) && !r.s?.days.length);
   const flexibleOptIns = flexible.filter((r) => !isAnyTime(r.c) && flexibleTicked.has(r.c.id));
 
@@ -276,20 +286,25 @@ function SuggestWorkingDays() {
     setApplied(null);
     setTicked(new Set(usable.filter((r) => isAnyTime(r.c)).map((r) => r.c.id)));
     setFlexibleTicked(new Set());
+    setLimitTicked(new Set());
     setOpen(true);
   }
   const chosen = usable.filter((r) => ticked.has(r.c.id));
-  const chosenCount = chosen.length + flexibleOptIns.length;
+  const chosenCount = chosen.length + flexibleOptIns.length + limitsChosen.length;
   function apply() {
     const byId = new Map(chosen.map((r) => [r.c.id, r.s!.days]));
     const flexibleIds = new Set(flexibleOptIns.map((r) => r.c.id));
+    const limitById = new Map(limitsChosen.map((l) => [l.c.id, l.suggested]));
     setSettings((st) => ({
       ...st,
-      carers: st.carers.map((c) => byId.has(c.id)
-        ? applyWorkingDays(c, { line: 0, carer: c.name, days: byId.get(c.id)!, start: null, end: null, maxHours: null, maxDays: null })
-        : flexibleIds.has(c.id) && c.active && !hasAnyHours(c) && !isAnyTime(c)
-          ? { ...c, available_any_time: true }
-          : c),
+      carers: st.carers.map((c0) => {
+        const c = limitById.has(c0.id) ? { ...c0, max_days_week: limitById.get(c0.id)! } : c0;
+        return byId.has(c.id)
+          ? applyWorkingDays(c, { line: 0, carer: c.name, days: byId.get(c.id)!, start: null, end: null, maxHours: null, maxDays: null })
+          : flexibleIds.has(c.id) && c.active && !hasAnyHours(c) && !isAnyTime(c)
+            ? { ...c, available_any_time: true }
+            : c;
+      }),
     }));
     setApplied(chosenCount);
     setOpen(false);
@@ -344,6 +359,25 @@ function SuggestWorkingDays() {
               </li>
             ))}
           </ul>
+          {limits.length > 0 && (
+            <div className="mt-3">
+              <p className="mb-1 font-semibold">Days a week limit</p>
+              <p className="mb-2 text-xs text-muted">The most days each carer worked in any one week of the bookings (at most {MAX_SUGGESTED_DAYS_WEEK}). Saved days are a preference, so this limit is what stops the rota giving a carer too many days.</p>
+              <ul className="space-y-1">
+                {limits.map((l) => (
+                  <li key={l.c.id}>
+                    <label className="flex flex-wrap items-center gap-2">
+                      <input type="checkbox" checked={limitTicked.has(l.c.id)} onChange={() => setLimitTicked((p) => { const n = new Set(p); if (n.has(l.c.id)) n.delete(l.c.id); else n.add(l.c.id); return n; })} />
+                      <span className="font-semibold">{l.c.name}</span>
+                      <span>{l.current} → {l.suggested} days a week</span>
+                      <span className="text-muted">worked up to {l.seen} days in a week</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-2"><Button onClick={() => setLimitTicked(new Set(limits.map((l) => l.c.id)))}>Tick all days-a-week limits</Button></div>
+            </div>
+          )}
           <div className="mt-3 flex gap-2">
             <Button variant="primary" disabled={chosenCount === 0} onClick={apply}>Apply to {chosenCount} carer{chosenCount === 1 ? "" : "s"}</Button>
             {usable.length > 0 && <Button onClick={() => setTicked(new Set(usable.map((r) => r.c.id)))}>Tick all fixed-day suggestions</Button>}
@@ -605,9 +639,81 @@ function AgencyTab() {
       input: <NumberInput label="Visit move window" suffix="minutes either way" value={a.move_window_minutes} onChange={(v) => set({ move_window_minutes: v ?? 30 })} />,
     },
     {
-      name: "Cost of moving a visit",
-      meaning: "Visits only move when it saves enough travel to be worth it.",
-      input: <NumberInput label="Move cost" suffix="p a minute" value={a.move_cost_pence_per_min} onChange={(v) => set({ move_cost_pence_per_min: v ?? 15 })} />,
+      name: "When a visit can't keep both its time and its carer",
+      meaning: "Time-critical visits never move. A moved time is only ever a suggestion for you to approve.",
+      input: (
+        <span className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="When a visit can't keep both its time and its carer"
+            className={inputCls}
+            value={moveCostChoice(a.move_cost_pence_per_min)}
+            onChange={(e) => {
+              if (e.target.value === "keep_time") set({ move_cost_pence_per_min: MOVE_COST_KEEP_TIME });
+              else if (e.target.value === "balance") set({ move_cost_pence_per_min: MOVE_COST_BALANCE });
+            }}
+          >
+            <option value="keep_time">Keep the time (move only if needed)</option>
+            <option value="balance">Balance time and travel</option>
+            {moveCostChoice(a.move_cost_pence_per_min) === "custom" && <option value="custom">Custom (set below)</option>}
+          </select>
+          <NumberInput label="Move cost (advanced)" suffix="p a minute" value={a.move_cost_pence_per_min} onChange={(v) => set({ move_cost_pence_per_min: v ?? MOVE_COST_BALANCE })} />
+        </span>
+      ),
+    },
+    {
+      name: "Late arrival allowed for back-to-back visits",
+      meaning: "When two visits are booked back to back and the travel does not fit, the carer may arrive a few minutes late instead of the visit being moved or given to someone else. The visit keeps its full length, time-critical visits are never late, and every late arrival is listed on the plan for you to approve. Carers already do this in practice.",
+      input: (
+        <select
+          aria-label="Late arrival allowed for back-to-back visits"
+          className={inputCls}
+          value={a.late_arrival_minutes ?? 0}
+          onChange={(e) => set({ late_arrival_minutes: Number(e.target.value) })}
+        >
+          <option value={0}>None (recommended)</option>
+          <option value={5}>Up to 5 minutes</option>
+          <option value={10}>Up to 10 minutes</option>
+          <option value={15}>Up to 15 minutes</option>
+        </select>
+      ),
+    },
+    {
+      name: "Saved working days",
+      meaning: "Preferred: a carer may be planned on a day they do not usually work (never on leave or outside their contract), at the cost below, up to their days-a-week limit. Fixed: saved days only. In the coordinator's rotas for 16-29 Nov, 26% of worked days fell outside the saved days.",
+      input: (
+        <span className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Saved working days"
+            className={inputCls}
+            value={a.working_days_mode ?? "preferred"}
+            onChange={(e) => set({ working_days_mode: e.target.value as "preferred" | "fixed" })}
+          >
+            <option value="preferred">Preferred (plan other days when it helps)</option>
+            <option value="fixed">Fixed (saved days only)</option>
+          </select>
+          {(a.working_days_mode ?? "preferred") === "preferred" && (
+            <NumberInput label="Cost of a day outside saved days" suffix="£ a carer-day" value={(a.off_pattern_day_pence ?? 1500) / 100} onChange={(v) => set({ off_pattern_day_pence: Math.round((v ?? 15) * 100) })} />
+          )}
+        </span>
+      ),
+    },
+    {
+      name: "Move visits in steps of",
+      meaning: "A moved visit starts on this step (15 = :00, :15, :30, :45), like the times you book. A visit left where it was keeps its booked time. Steps leave fewer start times, so fewer visits may be filled: on 23-29 Nov, 15-minute steps filled 22 fewer of 1,067.",
+      input: (
+        <select
+          aria-label="Move visits in steps of"
+          className={inputCls}
+          value={a.time_step_minutes ?? 1}
+          onChange={(e) => set({ time_step_minutes: Number(e.target.value) })}
+        >
+          <option value={1}>Exact minutes (fills the most, recommended)</option>
+          <option value={5}>5 minutes</option>
+          <option value={10}>10 minutes</option>
+          <option value={15}>15 minutes (:00, :15, :30, :45; fewer visits filled)</option>
+          <option value={30}>30 minutes</option>
+        </select>
+      ),
     },
     {
       name: "Value of a familiar carer",

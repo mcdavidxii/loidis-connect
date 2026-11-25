@@ -21,6 +21,7 @@ from datetime import date, timedelta
 
 from .bookings import Booking, monday_of, short_client_name
 from .cll import ApiCarer, ApiData
+from .counting import visit_kind
 from .continuity import RECENT_SHARE, parse_continuity, recent_carers_from_report
 from .errors import ServiceError
 from .matching import carer_name_sets, match_carers
@@ -78,6 +79,7 @@ class Build:
     notices: list[dict] = field(default_factory=list)  # information, not warnings
     draft: bool = False  # made from client schedules, not from generated CareLineLive bookings
     carer_names: dict[str, str] = field(default_factory=dict)  # carer id -> display name (all candidates)
+    working_days_mode: str = "preferred"  # agency setting: "preferred" or "fixed"
 
 
 def _pad_blocks(blocks: list[Block], critical: list, week_start: date, home: Location, mode: str) -> int:
@@ -101,6 +103,7 @@ def _pad_blocks(blocks: list[Block], critical: list, week_start: date, home: Loc
     for blk in blocks:
         if merged and merged[-1].day == blk.day and blk.start <= merged[-1].end:
             merged[-1].end = max(merged[-1].end, blk.end)
+            merged[-1].off_pattern = merged[-1].off_pattern and blk.off_pattern
         else:
             merged.append(blk)
     blocks[:] = merged
@@ -138,12 +141,27 @@ def _lock_outside_hours(problem: Problem, meta: dict, current: dict[str, list[st
     return n
 
 
+def _on_leave(leaves, carer_id: str, when: date) -> bool:
+    return any(lv.carer_id == carer_id and lv.approved and lv.full_days and lv.start <= when <= lv.finish
+               for lv in leaves)
+
+
+def _next_day_ok(sc, when: date, blocked: bool) -> bool:
+    """May a block that runs to midnight carry on into the date `when` (leave, other region and
+    contract dates are all date-based)?"""
+    if blocked:
+        return False
+    return (not sc.contract_start_date or when >= sc.contract_start_date) and (
+        not sc.contract_finish_date or when <= sc.contract_finish_date)
+
+
 def _merge_blocks(blocks: list[Block]) -> list[Block]:
     blocks = sorted(blocks, key=lambda x: (x.day, x.start))
     merged: list[Block] = []
     for blk in blocks:
         if merged and merged[-1].day == blk.day and blk.start <= merged[-1].end:
             merged[-1].end = max(merged[-1].end, blk.end)
+            merged[-1].off_pattern = merged[-1].off_pattern and blk.off_pattern
         else:
             merged.append(blk)
     return merged
@@ -363,10 +381,17 @@ def build(
              "No usable Continuity report was uploaded, so the carers on the current rota are "
              "counted as familiar to each client. Continuity figures are only as good as that.")
 
+    preferred_days = agency.get("working_days_mode", "preferred") == "preferred"
+
     # ---- engine settings --------------------------------------------------------------------
     def engine_settings() -> Settings:
         s = Settings()
         s.shift_pence_per_min = int(agency["move_cost_pence_per_min"])
+        s.time_step_minutes = int(agency.get("time_step_minutes") or 1)
+        late = agency.get("late_arrival_minutes")
+        s.late_arrival_minutes = max(0, int(late)) if late is not None else 0  # off by default (DEFAULT_AGENCY)
+        s.off_pattern_day_pence = max(0, int(agency.get("off_pattern_day_pence") or 0)) if preferred_days else 0
+        s.day_spread_pence = max(0, int(agency.get("day_spread_pence") or 0)) if preferred_days else 0
         s.continuity_penalty_pence = int(agency["continuity_weight_pence"])
         if agency.get("pay_pence_per_hour") is not None:
             s.pay_pence_per_hour = int(agency["pay_pence_per_hour"])
@@ -491,15 +516,24 @@ def build(
                     if any_time:
                         blocks.append(Block(d, 0, ANY_TIME_END))
                     else:
-                        blocks += [Block(d, s, e) for s, e in sc.blocks(d)]
+                        nxt = week_start + timedelta(days=d + 1)
+                        # a day with no saved hours gets the usual pattern when working days are
+                        # a preference, marked so the engine charges for using it
+                        off = preferred_days and not sc.is_saved_day(d)
+                        blocks += [Block(d, s, e, off_pattern=off) for s, e in sc.blocks_through_midnight(
+                            d, next_day_ok=_next_day_ok(
+                                sc, nxt, d + 1 in leave_days.get(cid, ()) or d + 1 in other_days
+                                or _on_leave(api.leaves, cid, nxt)),
+                            preferred=preferred_days)]
                 n_padded = _pad_blocks(blocks, critical, week_start, Location(*home), mode_)
                 if n_padded:
                     padded_blocks += n_padded
                     issues.append(f"Working hours stretched at the edge on {n_padded} block(s) so travel to a time-critical visit fits")
             if other_days and not is_guest:
+                reserved_days = f" and {len(other_days)} working day(s)" if mode == "improve" else ""
                 issues.append(
                     f"No default hours on {len(other_days)} day(s) when they have visits in another "
-                    f"region; weekly maximum reduced by {other_min} min")
+                    f"region; weekly maximum reduced by {other_min} min{reserved_days}")
             if sc and sc.active and not sc.dbs_expiry:
                 issues.append("DBS expiry not set: rule not checked")
             if sc and sc.active and not sc.training_expiry:
@@ -523,7 +557,10 @@ def build(
                     contracted_minutes_week=0,
                     max_minutes_week=max(0, int(round(
                         (sc.weekly_max_hours if sc and sc.weekly_max_hours else DEFAULT_WEEKLY_MAX_HOURS) * 60)) - other_min),
-                    max_days_week=(sc.max_days_week if sc and sc.max_days_week else DEFAULT_MAX_DAYS_WEEK),
+                    max_days_week=max(
+                        0, (sc.max_days_week if sc and sc.max_days_week else DEFAULT_MAX_DAYS_WEEK)
+                        - (len(other_days) if mode == "improve" else 0),
+                    ),
                     dbs_expiry=dbs, training_expiry=tr, availability=blocks,
                     contract_start_date=sc.contract_start_date if sc else None,
                     contract_finish_date=sc.contract_finish_date if sc else None,
@@ -611,7 +648,7 @@ def build(
                     start=b.start, window=0 if (critical or guest_locked) else window, duration=b.duration,
                     carers_needed=b.expected,
                     required_skills=list(ss.required_skills) if ss else [],
-                    locked_carers=locked_carers, kind="care",
+                    locked_carers=locked_carers, kind=visit_kind(b),
                     current_carers=cur if mode == "improve" else [],
                 )
             )
@@ -719,4 +756,5 @@ def build(
             "code": "available_any_time",
             "message": f"{len(any_ids)} carer(s) are available any time (no working hours set), so "
                        f"their hours are chosen in the plan: {_ids(any_ids)}."})
-    return Build(week_start, regions, warnings, seconds, mode, notices, draft=draft, carer_names=display)
+    return Build(week_start, regions, warnings, seconds, mode, notices, draft=draft, carer_names=display,
+                 working_days_mode="preferred" if preferred_days else "fixed")

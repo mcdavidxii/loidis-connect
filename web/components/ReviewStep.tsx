@@ -1,7 +1,7 @@
 "use client";
 
 import { addDays, hhmm, niceDate } from "@/lib/time";
-import type { Change, DraftCheck, FillCheck, ReportMetrics, RunResult, TimeNote } from "@/lib/types";
+import { DAYS, DAY_LABELS, type Change, type DraftCheck, type FillCheck, type ReportMetrics, type RunResult, type TimeNote } from "@/lib/types";
 import { plainNotice, plainReason, plainWarning } from "@/lib/warnings";
 import { useApp } from "./AppProvider";
 import {
@@ -23,6 +23,7 @@ import {
   IconWarning,
 } from "./icons";
 import { Roster } from "./Roster";
+import { downloadText } from "./SettingsStep";
 import { Badge, Button, Notice, PageHeader, ScrollBox, Section, StatPanel, tableCls, tdCls, thCls } from "./ui";
 
 type Good = "down" | "up" | "none";
@@ -52,17 +53,21 @@ const CAUSE_TEXT: Record<string, string> = {
   rules: "a carer rule (skills, gender, not allowed, leave)",
   hours: "no carer working then",
   weekly_max: "carers at their weekly maximum",
-  days: "carers at their maximum days a week",
+  days: "carers on a day off (maximum days a week reached)",
+  busy: "every carer who could do it is busy with other visits",
+  travel: "carers free but unable to reach it in time (travel)",
   travel_or_booked: "carers busy or too far away",
 };
 
-function FillCheckText({ fc }: { fc: FillCheck }) {
+function FillCheckText({ fc, hasCoverageCheck }: { fc: FillCheck; hasCoverageCheck: boolean }) {
   const parts = (
     [
       ["rules", fc.because_rules],
       ["hours", fc.because_hours],
       ["weekly_max", fc.because_weekly_max],
       ["days", fc.because_days ?? 0],
+      ["busy", fc.because_busy ?? 0],
+      ["travel", fc.because_travel ?? 0],
       ["travel_or_booked", fc.because_travel_or_booked],
     ] as const
   ).filter(([, n]) => n > 0);
@@ -70,16 +75,18 @@ function FillCheckText({ fc }: { fc: FillCheck }) {
     <details className="text-sm">
       <summary className="cursor-pointer text-muted">Why some bookings can&apos;t be filled</summary>
       <div className="mt-2 space-y-1 text-muted">
-        <p>
-          Your rota fills {fc.current_rota_fully_staffed} visits, but only {fc.current_rota_feasible} of them leave enough time to travel between visits and follow the carer rules.
-        </p>
+        {!hasCoverageCheck && (
+          <p>
+            Your rota fills {fc.current_rota_fully_staffed} visits, but only {fc.current_rota_feasible} of them leave enough time to travel between visits and follow the carer rules.
+          </p>
+        )}
         <p>
           {fc.unfilled} booking{fc.unfilled === 1 ? "" : "s"} can&apos;t be filled
           {parts.length > 0 && ": "}
           {parts.map(([k, n], i) => (
             <span key={k}>
               {i > 0 && "; "}
-              {n} {CAUSE_TEXT[k]}
+              {n} {hasCoverageCheck && k === "travel_or_booked" ? "with no route found in the search" : CAUSE_TEXT[k]}
             </span>
           ))}
           {fc.unfilled_but_filled_in_current_rota > 0 && `. ${fc.unfilled_but_filled_in_current_rota} of these are filled on your rota`}.
@@ -122,10 +129,99 @@ function Overview({ result }: { result: RunResult }) {
       </div>
       {result.fill_check && (
         <div className="panel mt-4 px-5 py-3">
-          <FillCheckText fc={result.fill_check} />
+          <FillCheckText fc={result.fill_check} hasCoverageCheck={Boolean(result.coverage_check)} />
         </div>
       )}
+      {result.working_days && <WorkingDaysCheck result={result} />}
     </section>
+  );
+}
+
+// Carer-days planned outside saved working days, and carers over 48 care hours: both are for the coordinator to check.
+function WorkingDaysCheck({ result }: { result: RunResult }) {
+  const wd = result.working_days;
+  if (!wd || (wd.off_pattern_carer_days === 0 && wd.carers_over_48_hours.length === 0)) return null;
+  const names = new Map(Object.values(result.teams).flatMap((t) => t.carers.map((c) => [c.id, c.name] as const)));
+  const who = (id: string) => names.get(id) ?? id;
+  return (
+    <div className="panel mt-4 px-5 py-3 text-sm">
+      {wd.off_pattern_carer_days > 0 && (
+        <details>
+          <summary className="cursor-pointer font-semibold">{wd.off_pattern_carer_days} carer-day{wd.off_pattern_carer_days === 1 ? "" : "s"} outside saved working days ({wd.off_pattern_carers.length} carer{wd.off_pattern_carers.length === 1 ? "" : "s"})</summary>
+          <ul className="mt-2 list-disc pl-5">
+            {wd.off_pattern_carers.map((c) => <li key={c.carer_id}>{who(c.carer_id)}: {c.days.map((d) => DAY_LABELS[DAYS[d]]).join(", ")}</li>)}
+          </ul>
+        </details>
+      )}
+      {wd.carers_over_48_hours.length > 0 && (
+        <p className="mt-2"><span className="font-semibold">{wd.carers_over_48_hours.length} carer{wd.carers_over_48_hours.length === 1 ? "" : "s"} over 48 care hours</span> (needs an opt-out check): {wd.carers_over_48_hours.map((c) => `${who(c.carer_id)} ${c.hours} h`).join(", ")}.</p>
+      )}
+    </div>
+  );
+}
+
+function StartingCoverage({ result }: { result: RunResult }) {
+  const coverage = result.coverage_check;
+  const record = result.run_record;
+  if (!coverage) return null;
+  const exceptions = coverage.bookings.filter((booking) => booking.status === "needs_review");
+  const common = coverage.common_travel;
+  return (
+    <Section
+      title="Starting rota coverage"
+      actions={<Button onClick={() => downloadText(
+        JSON.stringify({ coverage_check: coverage, run_record: record }, null, 2),
+        "loidis-coverage-check.json", "application/json",
+      )}>Download coverage check</Button>}
+    >
+      <p className="text-sm">
+        {coverage.protected_covered} bookings the validation could fully staff stay covered in this plan.
+        {" "}{coverage.as_booked} keep their original carers and start time. {coverage.with_repair} stay covered
+        but were repaired: the carer may be different, or the start moved within the allowed window.
+        {" "}{coverage.needs_review} of the {coverage.originally_covered} starting bookings still need review.
+        {" "}{coverage.recovered_gaps} bookings that started short of carers gained full cover.
+      </p>
+      {(coverage.recovery_by_day?.length ?? 0) > 0 && (
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer font-semibold">Gap recovery by day</summary>
+          <ul className="mt-2 list-disc pl-5">
+            {coverage.recovery_by_day!.map((d) => (
+              <li key={`${d.region}-${d.day}`}>{d.region}, {niceDate(d.date)}: {d.status}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {exceptions.length > 0 && (
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer font-semibold">Review original assignments ({exceptions.length})</summary>
+          <ScrollBox count={exceptions.length} label="Starting bookings that need review">
+            <table className={tableCls}>
+              <thead><tr>{["Booking", "Branch", "Booked", "In suggestions", "Review reason"].map((heading) =>
+                <th key={heading} scope="col" className={thCls}>{heading}</th>
+              )}</tr></thead>
+              <tbody>{exceptions.map((booking) => (
+                <tr key={booking.booking_id}>
+                  <td className={tdCls}>{booking.booking_id}</td>
+                  <td className={tdCls}>{booking.branch || "No branch"}</td>
+                  <td className={tdCls}>{niceDate(booking.date)} {booking.booked_start}</td>
+                  <td className={tdCls}>{booking.covered_in_improve ? "Fully staffed" : "Unallocated"}</td>
+                  <td className={tdCls}>{booking.reason}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </ScrollBox>
+        </details>
+      )}
+      {common.visits > 0 && (
+        <p className="mt-3 text-sm text-muted">
+          {common.label ?? "Travel on the same bookings (estimated route over shared visits)"}: {common.visits} bookings fully staffed in both rotas,
+          {" "}with one route estimated per carer per day. This is not the travel of either whole plan.
+          {" "}Your rota {common.current_hours} h and {common.current_miles} mi.
+          {" "}Improve {common.improve_hours} h and {common.improve_miles} mi.
+          {result.change_summary && ` Changes to apply ${result.change_summary.total}.`}
+        </p>
+      )}
+    </Section>
   );
 }
 
@@ -176,7 +272,8 @@ function Unallocated({ result }: { result: RunResult }) {
                 <td className={tdCls}>
                   {v.unfilled_cause ? (
                     <Badge tone="warn" icon={<IconUnallocated aria-hidden className="h-3 w-3" />}>
-                      {CAUSE_TEXT[v.unfilled_cause] ?? v.unfilled_cause}
+                      {result.coverage_check && v.unfilled_cause === "travel_or_booked"
+                        ? "No route found in search" : CAUSE_TEXT[v.unfilled_cause] ?? v.unfilled_cause}
                     </Badge>
                   ) : (
                     "-"
@@ -296,7 +393,9 @@ function Changes({ result }: { result: RunResult }) {
   const others = result.changes.filter((c) => !c.forced_by_rules);
   const s = result.change_summary;
   const small = result.time_notes.filter((n) => n.kind === "time_within_tolerance");
-  const tight = result.time_notes.filter((n) => n.kind !== "time_within_tolerance");
+  const tight = result.time_notes.filter((n) => n.kind === "time_note");
+  const late = result.time_notes.filter((n) => n.kind === "late_arrival");
+  const lateSummary = result.late_arrivals;
   const currentCarer = (bookingId: string) => {
     for (const rep of Object.values(result.teams)) {
       const v = rep.visits.find((x) => x.booking_id === bookingId);
@@ -335,6 +434,14 @@ function Changes({ result }: { result: RunResult }) {
           </div>
         )}
       </Section>
+      <details className="panel mb-4 p-4 text-sm" open={late.length > 0}>
+        <summary className="cursor-pointer font-semibold">Late arrivals to approve ({late.length})</summary>
+        <p className="my-2 text-xs text-muted">
+          Back-to-back visits where the travel does not fit at the booked times, so the carer arrives a few minutes late. The visit keeps its full length and the booked time stays in CareLineLive.
+          {lateSummary && lateSummary.total > 0 && ` Longest ${lateSummary.max_minutes} min; most on one carer's day: ${lateSummary.max_per_carer_day} (${lateSummary.max_minutes_per_carer_day} min in all).`}
+        </p>
+        <NoteTable notes={late} nm={nm} />
+      </details>
       <details className="panel mb-4 p-4 text-sm">
         <summary className="cursor-pointer font-semibold">Short gaps to check ({tight.length})</summary>
         <p className="my-2 text-xs text-muted">Same carer; the start moves a little to leave time to travel. Check the gap is realistic.</p>
@@ -536,6 +643,7 @@ export function ReviewStep() {
 
       <HandoffIssues result={result} />
       <Overview result={result} />
+      <StartingCoverage result={result} />
       <ExpiryVerification result={result} />
 
       <Section title="Roster">

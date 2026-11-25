@@ -105,7 +105,7 @@ def result_of(two_runs, mode):
 
 def test_result_shape_new_mode(two_runs):
     _, res = result_of(two_runs, "new")
-    assert set(res) == {"mode", "change_cost_pence", "teams", "comparison", "changes", "change_summary", "fill_check", "time_notes", "warnings", "notices", "arrival_tolerance_minutes", "draft", "draft_check"}
+    assert set(res) == {"mode", "change_cost_pence", "teams", "comparison", "changes", "change_summary", "fill_check", "time_notes", "warnings", "notices", "arrival_tolerance_minutes", "draft", "draft_check", "working_days", "late_arrivals", "run_record"}
     assert res["mode"] == "new" and res["change_cost_pence"] is None
     assert res["changes"] == [] and res["time_notes"] == [] and res["change_summary"] is None
     check_result_shape(res)
@@ -116,6 +116,15 @@ def test_result_shape_improve_mode(two_runs):
     assert res["mode"] == "improve" and res["change_cost_pence"] == 1000
     check_result_shape(res)
     assert res["changes"], "the made-up current rota is not optimal, so there should be changes"
+    coverage = res["coverage_check"]
+    bookings = coverage["bookings"]
+    assert len({b["booking_id"] for b in bookings}) == len(bookings) == coverage["originally_covered"]
+    assert len(bookings) == coverage["as_booked"] + coverage["with_repair"] + coverage["needs_review"]
+    assert all(b["covered_in_improve"] for b in bookings if b["status"] != "needs_review")
+    assert coverage["protected_covered"] == coverage["as_booked"] + coverage["with_repair"]
+    assert coverage["common_travel"]["visits"] <= res["comparison"]["engine"]["filled"]
+    assert re.fullmatch(r"[a-f0-9]{64}", res["run_record"]["settings_fingerprint"])
+    assert sum(res["run_record"]["unfilled_reasons"].values()) == res["fill_check"]["unfilled"]
 
 
 def test_unfilled_visits_say_why_and_are_counted(two_runs):
@@ -125,14 +134,16 @@ def test_unfilled_visits_say_why_and_are_counted(two_runs):
         unfilled = [v for rep in res["teams"].values() for v in rep["visits"] if not v["assigned"]]
         assert fc["unfilled"] == len(unfilled) == res["comparison"]["engine"]["unfilled"] > 0
         assert fc["unfilled"] == (fc["because_rules"] + fc["because_hours"] + fc["because_weekly_max"]
-                                  + fc["because_days"] + fc["because_travel_or_booked"])
+                                  + fc["because_days"] + fc["because_busy"] + fc["because_travel"]
+                                  + fc["because_travel_or_booked"])
         causes = {v["unfilled_cause"] for v in unfilled}
-        assert causes <= {"rules", "hours", "weekly_max", "days", "travel_or_booked"} and None not in causes
+        assert causes <= {"rules", "hours", "weekly_max", "days", "busy", "travel", "travel_or_booked"} and None not in causes
         assert all(v["unfilled_reason"] for v in unfilled)
         assert all(v["unfilled_cause"] is None for rep in res["teams"].values() for v in rep["visits"] if v["assigned"])
         # the made-up current rota is not feasible: it breaks rules and double-books carers
         assert fc["current_rota_feasible"] < fc["current_rota_fully_staffed"]
-        assert any(w["code"] == "current_rota_not_feasible" for w in res["warnings"])
+        code = "starting_coverage_review" if mode == "improve" else "current_rota_not_feasible"
+        assert any(w["code"] == code for w in res["warnings"])
         msg = next(w["message"] for w in res["warnings"] if w["code"] == "unallocated")
         assert "because" in msg
         # fewer fills than the current rota are explained: the engine fills at least what is feasible there
@@ -566,4 +577,4 @@ def test_coordinator_text_avoids_technical_words(client, two_runs):
     _, res = result_of(two_runs, "improve")
     reasons = {v["unfilled_reason"] for rep in res["teams"].values() for v in rep["visits"] if v["unfilled_reason"]}
     assert all(r.endswith(".") for r in reasons)
-    assert any(r.startswith("Carers are busy or too far away at this time") or r.startswith("No carer") for r in reasons)
+    assert any(r.startswith("The search did not find a route for this visit") or r.startswith("No carer") for r in reasons)
