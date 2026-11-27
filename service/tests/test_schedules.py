@@ -1,5 +1,5 @@
 """Client schedules (learn, settings, draft run), the final check against the real week, and the team
-rules (no team = not planned; Dorchester is planned with Weymouth). Made-up data only."""
+rules (no team = not planned; Dorchester is its own area). Made-up data only."""
 
 import csv
 import io
@@ -224,7 +224,7 @@ def test_draft_run_result(client, draft):
     assert visits and all(v["booking_id"] is None and v["id"].startswith("DRAFT-") for v in visits)
     assert all(v["current_assigned"] == [] for v in visits)
     assert {t["week_start"] for t in res["teams"].values()} == {DRAFT_WEEK}
-    assert list(res["teams"]) == ["Leeds", "Weymouth"]
+    assert list(res["teams"]) == ["Leeds", "Dorchester"]  # no Weymouth client has a schedule here
     ids = {t["id"] for t in [c for rep in res["teams"].values() for c in rep["clients"]]}
     assert "api-C07" not in ids and "api-C06" not in ids  # suspended, and unconfirmed
     assert "api-C03" in ids  # the fortnightly client is in this week
@@ -403,9 +403,11 @@ def test_carer_team_from_settings_counts_and_inactive_no_team_is_quiet(files):
     assert not any(w["code"] == "carer_no_team" for w in b.warnings)
 
 
-def test_dorchester_is_planned_with_weymouth_and_dorset_is_an_old_name(files):
-    assert normalise_team_regions(None) == {"Leeds": ["Leeds"], "Weymouth": ["Weymouth", "Dorchester"]}
+def test_dorchester_is_its_own_area_and_dorset_is_an_old_name_for_weymouth(files):
+    assert normalise_team_regions(None) == {
+        "Leeds": ["Leeds"], "Weymouth": ["Weymouth"], "Dorchester": ["Dorchester"]}
     old = {"Leeds": "Leeds", "Dorchester": "Dorset", "Weymouth": "Dorset"}
+    # an old file naming a Dorset region keeps its combined shape, mapped to Weymouth (not migrated)
     assert normalise_team_regions(old) == {"Leeds": ["Leeds"], "Weymouth": ["Dorchester", "Weymouth"]}
     assert normalise_team_regions({"Dorset": ["Weymouth", "Dorchester"], "Leeds": ["Leeds"]}) == {
         "Weymouth": ["Weymouth", "Dorchester"], "Leeds": ["Leeds"]}
@@ -415,11 +417,17 @@ def test_dorchester_is_planned_with_weymouth_and_dorset_is_an_old_name(files):
     b = build(rows, fetch_api_data(), SettingsFile.from_dict(d), "new", 0, {}, None)
     assert [r.name for r in b.regions] == ["Leeds", "Weymouth"]
     assert not any(w["code"] == "unmapped_team" for w in b.warnings)
-    # Dorchester and Weymouth clients are in the same region, and Dorchester carers are too
     region = next(r for r in b.regions if r.name == "Weymouth")
     assert {"K007", "K010"} <= set(region.problem.carer_by_id)
-    teams_in = {t for b_ in rows for t in b_.teams if b_.client_id in region.client_ref}
-    assert teams_in == {"Dorchester", "Weymouth"}
+    # with the new default, Dorchester is its own area with its own carers
+    d["agency"]["team_regions"] = None
+    b = build(rows, fetch_api_data(), SettingsFile.from_dict(d), "new", 0, {}, None)
+    assert [r.name for r in b.regions] == ["Leeds", "Weymouth", "Dorchester"]
+    dor = next(r for r in b.regions if r.name == "Dorchester")
+    wey = next(r for r in b.regions if r.name == "Weymouth")
+    assert {t for b_ in rows for t in b_.teams if b_.client_id in dor.client_ref} == {"Dorchester"}
+    assert {t for b_ in rows for t in b_.teams if b_.client_id in wey.client_ref} == {"Weymouth"}
+    assert {"K007", "K008", "K009"} <= set(dor.problem.carer_by_id)
 
 
 # --------------------------------------------------------------------------- tolerant learning

@@ -5,7 +5,8 @@ Configured by one environment variable, off by default:
   LOIDIS_OSRM_URLS="Leeds=http://127.0.0.1:5002,Weymouth=http://127.0.0.1:5001"
 
 (region name = the planning region names of the settings file; "Dorset" is an old name for
-Weymouth and still works; the host must be this machine).
+Weymouth and still works; the host must be this machine). Weymouth and Dorchester share one Dorset
+road map: a URL given for Dorset, Weymouth or Dorchester serves both, unless each is given its own.
 For a run and a region the service asks OSRM once for a table of driving time and distance
 between every carer home and client location (GET /table/v1/driving/...), keeps it in memory for
 the run only, and gives it to the engine as a MatrixTravel. Walking and bus carers keep the
@@ -26,7 +27,7 @@ from urllib.parse import urlparse
 from loidis_rota.models import Location
 from loidis_rota.travel import MatrixTravel, TravelProvider
 
-from .config import REGION_ALIASES
+from .config import REGION_ALIASES, SHARED_ROAD_MAPS
 from .safe_http import build_opener
 
 log = logging.getLogger("loidis_service")
@@ -38,7 +39,10 @@ METRES_PER_MILE = 1609.344
 
 
 def configured_urls() -> dict[str, str]:
-    """{region lower-case: base URL} from LOIDIS_OSRM_URLS; empty = routing off."""
+    """{region lower-case: base URL} from LOIDIS_OSRM_URLS; empty = routing off.
+
+    A URL given for one region of a shared road map (SHARED_ROAD_MAPS) also serves the others in
+    its group, unless they are named explicitly."""
     out: dict[str, str] = {}
     for part in os.environ.get("LOIDIS_OSRM_URLS", "").split(","):
         if "=" not in part:
@@ -48,6 +52,12 @@ def configured_urls() -> dict[str, str]:
         if u.scheme in ("http", "https") and u.hostname in ("127.0.0.1", "localhost", "::1"):
             key = name.strip().lower()
             out[REGION_ALIASES.get(key, key).lower()] = url.strip().rstrip("/")
+    explicit = dict(out)
+    for group in SHARED_ROAD_MAPS:
+        given = [explicit[r] for r in group if r in explicit]
+        if given:
+            for r in group:
+                out.setdefault(r, given[0])
     return out
 
 

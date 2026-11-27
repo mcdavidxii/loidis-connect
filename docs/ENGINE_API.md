@@ -499,7 +499,7 @@ It holds personal data. Versioned so that a later release can read old files.
     "pay_pence_per_hour": null,
     "mileage_pence_per_mile": null,
     "travel_time_paid": null,
-    "team_regions": { "Leeds": ["Leeds"], "Weymouth": ["Weymouth", "Dorchester"] }
+    "team_regions": { "Leeds": ["Leeds"], "Weymouth": ["Weymouth"], "Dorchester": ["Dorchester"] }
   },
   "carers": [
     {
@@ -545,7 +545,7 @@ It holds personal data. Versioned so that a later release can read old files.
 |---|---|
 | `version` | Integer, currently `2` (2 added `client_schedules`). The service reads `1` and `2`; a version-1 file loads with no schedules, and the service writes `2`. It rejects any other version with a plain message. |
 | `agency.*` | The agency settings table in `MVP.md`. `null` for the pay, mileage and travel-time fields means "engine default" (and raises the `agency_defaults` warning). `change_cost_pence` is overridden by the `change_cost_pence` form field of `POST /runs`. |
-| `agency.team_regions` | **Added by the service.** `{ region: [CareLineLive teams] }`. Teams in the same region are planned together and each region is one entry in `result.teams` (region names are shown to the coordinator). Optional; the default is the mapping shown: **Leeds**, and **Weymouth** which includes the Dorchester team (the agency has three teams: Leeds, Weymouth and Dorchester). The old shape `{ team: region }` is still read, and a region called "Dorset" is read as "Weymouth", with no warning. A client's team comes from the `Team` column of the bookings; a carer's regions come from `carers[].teams` (else CareLineLive); a carer with no team in either is not planned (see Service notes). |
+| `agency.team_regions` | **Added by the service.** `{ region: [CareLineLive teams] }`. Teams in the same region are planned together and each region is one entry in `result.teams` (region names are shown to the coordinator). Optional; the default is the mapping shown: **Leeds**, **Weymouth** and **Dorchester**, one region per team (the agency has three teams). The old shape `{ team: region }` is still read, and a region called "Dorset" is read as "Weymouth", with no warning. A client's team comes from the `Team` column of the bookings; a carer's regions come from `carers[].teams` (else CareLineLive); a carer with no team in either is not planned (see Service notes). |
 | `client_schedules` | **Added by the service.** `{ client id: { client_ref, confirmed, learned_from[week starts], updated_at, visits[], observed_start_times[] } }` (see [Client schedules](#client-schedules)). A visit is `{ id, days[mon..sun], start "HH:MM", duration_min, booking_type, carers_needed, repeat "weekly" or "fortnightly", fortnight_anchor }`. Optional `suggested_start` (`HH:MM`) and `suggested_reason` (plain words, no client names) hold a proposed alternative time such as a shared-carer clash fix; absent in older files and omitted when empty. `start` is always the usual time: drafts (`scheduled_bookings`) and clash detection use `start` and never `suggested_start`; only a coordinator's deliberate edit ("Make this the usual time", a manual time edit) moves a suggestion into `start`. `fortnight_anchor` is a Monday, required when fortnightly: the visit happens in weeks where `(week_start - anchor)` is a whole number of fortnights. Only `confirmed: true` entries are planned. `observed_start_times` is optional and defaults to an empty history in older files. A missing map is empty. Invalid schedule entries are refused with a count. The web app preserves this map when reading and writing settings. |
 | `carers[].working_hours` | Keys `mon`..`sun`; each a list of blocks with `HH:MM` `start` and `end`. An `end` earlier than or equal to `start` means the block ends the next day (a night). **A carer with no blocks at all is available any time** (see `available_any_time`); a carer with some blocks is only available in them (a missing day or empty list on such a carer means not working that day). |
 | `carers[].available_any_time` | **Added by the service.** Boolean, default `true` (also when the key is missing, and for carers new to the file). With no working-hours blocks: `true` = available 00:00 to 24:00 every day they are not on leave, and the engine chooses their hours; `false` = not planned. Explicit blocks always win. |
@@ -844,10 +844,11 @@ penalty, feasible or pence per minute (a test checks the result and the CSVs). T
   them**: they have no current carer in the comparison (the current rota counts them as unallocated) and the plan
   gives them to other carers where it can; the engine is not told to keep them unallocated. An inactive carer with no
   team and no visits does not raise the warning. The earlier behaviour (placing them in the busiest region) is gone.
-- **Areas.** Three CareLineLive teams: Leeds, Weymouth, Dorchester. Dorchester is planned as part of Weymouth, so the
-  regions (and `result.teams` keys) are **"Leeds"** and **"Weymouth"** (previously "Dorset"). `LOIDIS_OSRM_URLS` keys are
-  region names; `Dorset` is still accepted as an alias of `Weymouth` (`Leeds=...,Dorset=...` and `Leeds=...,Weymouth=...`
-  both work).
+- **Areas.** Three CareLineLive teams: Leeds, Weymouth, Dorchester. Each is its own planning area, so the
+  regions (and `result.teams` keys) are **"Leeds"**, **"Weymouth"** and **"Dorchester"** (previously "Dorset", then
+  Dorchester inside Weymouth). `LOIDIS_OSRM_URLS` keys are region names; `Dorset` is still accepted as an alias of
+  `Weymouth`, and Weymouth and Dorchester share one road map: a URL given for `Dorset`, `Weymouth` or `Dorchester`
+  serves both unless each has its own.
 - **Settings file version 2** adds `client_schedules`. The service writes version 2 with `client_schedules`; version 1
   files still load.
 - **Client schedules** are described above. They hold personal data (client ids and references with their visit times)

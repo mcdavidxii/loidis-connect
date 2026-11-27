@@ -181,7 +181,7 @@ def test_new_time_needed_matches_new_start(two_runs):
 
 
 def check_result_shape(res):
-    assert list(res["teams"]) == ["Leeds", "Weymouth"]
+    assert list(res["teams"]) == ["Leeds", "Weymouth", "Dorchester"]
     assert set(res["comparison"]) == {"engine", "current"}
     for side in res["comparison"].values():
         assert METRICS <= set(side)

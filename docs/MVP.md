@@ -211,7 +211,7 @@ explanation of each:
 | Arrival tolerance (Improve my rota only) | 15 min (placeholder: to confirm with the coordinator and Loidis's contracts; not a regulatory or contractual standard) | A visit that keeps its carer and moves by no more than this is a note, not a change to apply |
 | Pay rate, mileage rate, travel time paid | Engine defaults until the coordinator confirms | Used to cost travel |
 
-Teams are planned separately: **Leeds** and **Weymouth**, where Weymouth also covers the Dorchester team (the agency has three CareLineLive teams). Who is planned is decided by each carer's **Active in planning** tick in Settings (new carers from a sync start ticked only if CareLineLive marks them active). A team places a carer in an area; a carer with no team is placed by their visits, and only left out (warning) if they have none.
+Teams are planned separately: **Leeds**, **Weymouth** and **Dorchester** (the agency's three CareLineLive teams, each its own area with its own carers). Who is planned is decided by each carer's **Active in planning** tick in Settings (new carers from a sync start ticked only if CareLineLive marks them active). A team places a carer in an area; a carer with no team is placed by their visits, and only left out (warning) if they have none.
 
 ### 3. Run
 - Choose **New rota** or **Improve my rota**, and the week.

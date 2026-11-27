@@ -66,7 +66,7 @@ export interface AgencySettings {
   // `off_pattern_day_pence` for each day outside their saved working days; "fixed": saved days only.
   working_days_mode?: "preferred" | "fixed";
   off_pattern_day_pence?: number;
-  // Planning area -> the teams planned in it, for example {"Weymouth": ["Weymouth", "Dorchester"]}.
+  // Planning area -> the teams planned in it, for example {"Leeds": ["Leeds"], "Weymouth": ["Weymouth"], "Dorchester": ["Dorchester"]}.
   // Set by the service; shown read-only. Older files map team -> area (a string); the web app
   // converts those when it reads the file.
   team_regions?: Record<string, string[]>;

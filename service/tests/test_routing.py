@@ -78,7 +78,23 @@ def test_off_by_default_and_loopback_only(monkeypatch):
     assert routing.configured_urls() == {}
     assert routing.road_provider("Leeds", [A, B]) == (None, routing.RoutingInfo("Leeds"))
     monkeypatch.setenv("LOIDIS_OSRM_URLS", "Leeds=http://example.com:5002,Dorset=http://127.0.0.1:5001/")
-    assert routing.configured_urls() == {"weymouth": "http://127.0.0.1:5001"}  # "Dorset" is an alias of Weymouth  # a remote host is refused
+    # a remote host is refused; "Dorset" is an alias of Weymouth, and Dorchester shares its road map
+    assert routing.configured_urls() == {"weymouth": "http://127.0.0.1:5001", "dorchester": "http://127.0.0.1:5001"}
+
+
+def test_one_dorset_url_serves_weymouth_and_dorchester_unless_each_has_its_own(monkeypatch):
+    both = {"weymouth": "http://127.0.0.1:5001", "dorchester": "http://127.0.0.1:5001"}
+    for name in ("Dorset", "Weymouth", "Dorchester"):
+        monkeypatch.setenv("LOIDIS_OSRM_URLS", f"Leeds=http://127.0.0.1:5002,{name}=http://127.0.0.1:5001")
+        assert routing.configured_urls() == {"leeds": "http://127.0.0.1:5002", **both}
+    # explicit per-area URLs win, whatever the order
+    for spec in ("Weymouth=http://127.0.0.1:5001,Dorchester=http://127.0.0.1:5003",
+                 "Dorchester=http://127.0.0.1:5003,Dorset=http://127.0.0.1:5001"):
+        monkeypatch.setenv("LOIDIS_OSRM_URLS", spec)
+        assert routing.configured_urls() == {"weymouth": "http://127.0.0.1:5001", "dorchester": "http://127.0.0.1:5003"}
+    # Leeds is never shared
+    monkeypatch.setenv("LOIDIS_OSRM_URLS", "Leeds=http://127.0.0.1:5002")
+    assert routing.configured_urls() == {"leeds": "http://127.0.0.1:5002"}
 
 
 def test_table_gives_road_figures_for_cars_only(osrm):
@@ -152,7 +168,7 @@ def test_run_warns_when_routing_is_down_or_partial(files, monkeypatch, osrm):
     monkeypatch.setenv("LOIDIS_OSRM_URLS", "Leeds=http://127.0.0.1:9,Dorset=http://127.0.0.1:9")
     b = _build(files, "new")
     w = next(w for w in b.warnings if w["code"] == "routing_unavailable")
-    assert "Leeds" in w["message"] and "Weymouth" in w["message"]
+    assert "Leeds" in w["message"] and "Weymouth" in w["message"] and "Dorchester" in w["message"]
     assert "estimated" in next(n for n in b.notices if n["code"] == "travel_source")["message"]
     # a carer whose home is outside the map (but within 100 km of their clients): partial
     from loidis_service.cll import normalise

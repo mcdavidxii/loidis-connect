@@ -1,17 +1,17 @@
-// Planning areas. The service plans teams in areas: Leeds, and Weymouth (which includes
-// Dorchester). Old settings files and bookings may still say "Dorset", which means Weymouth.
+// Planning areas. The service plans teams in areas: Leeds, Weymouth and Dorchester (each its own
+// area, with its own carers). Old settings files and bookings may still say "Dorset", which means Weymouth.
 
 import type { AgencySettings } from "./types";
 
 export const DEFAULT_TEAM_REGIONS: Record<string, string[]> = {
   Leeds: ["Leeds"],
-  Weymouth: ["Weymouth", "Dorchester"],
+  Weymouth: ["Weymouth"],
+  Dorchester: ["Dorchester"],
 };
 
 // Used wherever an area or team is named on screen.
 export function areaLabel(name: string): string {
-  const n = name === "Dorset" ? "Weymouth" : name;
-  return n === "Weymouth" ? "Weymouth (incl. Dorchester)" : n;
+  return name === "Dorset" ? "Weymouth" : name;
 }
 
 // The area a team is planned in (a team and an area can share a name).

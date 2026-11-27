@@ -53,7 +53,7 @@ known columns; counts and column names only in messages), then in the background
 1. reads carers, clients, addresses, teams, transport types and leave from CareLineLive
    (or the fake API), matches the carer names in the bookings to CareLineLive carers
    (the settings file's saved matches first);
-2. builds one engine problem per planning region (Leeds; Weymouth, which includes the Dorchester team,
+2. builds one engine problem per planning region (Leeds, Weymouth and Dorchester by default,
    set by `agency.team_regions` in the settings file) with the settings applied: working
    hours per weekday including nights, weekly maximum, skills, DBS and training expiry,
    active, client rules (gender preference, do-not-send, safeguarding bar, required skills,
@@ -168,14 +168,14 @@ redirect following, and that logs and errors contain no names.
 ## Road routing (optional)
 
 Off by default. To use real road travel for car trips, run the local OSRM servers (`tools/routing/README.md`:
-`build.ps1` once, then `servers.ps1 start`: Weymouth (Dorset) on 127.0.0.1:5001, Leeds on 127.0.0.1:5002) and start the
+`build.ps1` once, then `servers.ps1 start`: the Dorset map, used for both Weymouth and Dorchester, on 127.0.0.1:5001, Leeds on 127.0.0.1:5002) and start the
 service with
 
 ```
 LOIDIS_OSRM_URLS="Leeds=http://127.0.0.1:5002,Weymouth=http://127.0.0.1:5001"
 ```
 
-(`Dorset` still works as another name for `Weymouth`, so an older setting does not need changing.)
+(Weymouth and Dorchester share the one Dorset road map, so a URL given for `Weymouth`, `Dorchester` or `Dorset` serves both, unless each is given its own URL. `Dorset` is also an old name for `Weymouth`, so an older setting does not need changing.)
 
 (region names as in the settings file's `agency.team_regions`; only `localhost`/`127.0.0.1` URLs are accepted).
 For each run and region the service asks OSRM once (`GET /table/v1/driving/...`, `annotations=duration,distance`,

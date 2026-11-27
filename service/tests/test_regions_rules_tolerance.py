@@ -36,12 +36,13 @@ def edit_bookings(files, edits):
     return parse_bookings(buf.getvalue().encode())[0]
 
 
-def pick(files, team_leeds, day, n, btype=None):
+def pick(files, team_leeds, day, n, btype=None, team=None):
     """The first n single-carer bookings of Leeds (or not Leeds) on a date, as booking ids."""
     rows = list(csv.reader(io.StringIO(files["bookings"].decode())))
     out = []
     for r in rows[1:]:
-        if ((r[COL["Team"]] == "Leeds") == team_leeds and r[COL["Date"]] == day
+        if ((r[COL["Team"]] == "Leeds") == team_leeds and (team is None or r[COL["Team"]] == team)
+                and r[COL["Date"]] == day
                 and r[COL["ExpectedCarers"]] == "1" and r[COL["IsCancelled"]] == "No"
                 and (btype is None or r[COL["BookingType"]] == btype)):
             out.append(r[COL["BookingId"]])
@@ -55,7 +56,7 @@ def region(b, name):
 def test_cross_region_carer_is_home_plus_guest(files):
     s = SettingsFile.from_json(files["settings"])
     k1 = fake_data.booking_name(C["K001"])
-    dorset = pick(files, False, "18/11/2026", 2)
+    dorset = pick(files, False, "18/11/2026", 2, team="Weymouth")
     # K001 (Leeds) is put on two Weymouth visits on Wednesday, in the current rota
     base = parse_bookings(files["bookings"])[0]
     k1_leeds = [b for b in base if b.carer_names and k1 in b.carer_names and b.teams[0] == "Leeds"]
@@ -85,6 +86,24 @@ def test_cross_region_carer_is_home_plus_guest(files):
         assert "K001" in msg and "weekly maximum is reduced" in msg
 
 
+def test_dorchester_carer_on_weymouth_visits_is_a_locked_guest_in_weymouth(files):
+    s = SettingsFile.from_json(files["settings"])
+    k7 = fake_data.booking_name(C["K007"])  # a Dorchester carer
+    rows = list(csv.reader(io.StringIO(files["bookings"].decode())))
+    wey = [r[COL["BookingId"]] for r in rows[1:]
+           if r[COL["Team"]] == "Weymouth" and r[COL["Date"]] == "18/11/2026" and r[COL["ExpectedCarers"]] == "1"
+           and r[COL["IsCancelled"]] == "No"][:2]
+    assert wey
+    b = build(edit_bookings(files, {bid: k7 for bid in wey}), fetch_api_data(), s, "new", 1000, {}, None)
+    wr, dr = region(b, "Weymouth"), region(b, "Dorchester")
+    assert "K007" in dr.problem.carer_by_id  # home area
+    guest = wr.problem.carer_by_id["K007"]
+    assert guest.contracted_minutes_week == 0 and {x.day for x in guest.availability} == {2}
+    locked = {v.id: v for v in wr.problem.visits if v.id in wey}
+    assert locked and all(v.locked_carers == ["K007"] and v.window == 0 for v in locked.values())
+    assert any(w["code"] == "cross_region_carers" and "K007" in w["message"] for w in b.warnings)
+
+
 def test_carer_with_no_visits_is_planned_only_in_their_team_region(files):
     d = json.loads(files["settings"])
     k13 = next(c for c in d["carers"] if c["id"] == "K013")
@@ -93,7 +112,7 @@ def test_carer_with_no_visits_is_planned_only_in_their_team_region(files):
     s = SettingsFile.from_dict(d)
     rows = parse_bookings(files["bookings"])[0]
     b = build(rows, fetch_api_data(), s, "new", 0, {}, None)
-    assert "K013" in region(b, "Weymouth").problem.carer_by_id
+    assert "K013" in region(b, "Dorchester").problem.carer_by_id
     assert "K013" not in region(b, "Leeds").problem.carer_by_id
     assert not any(w["code"] == "cross_region_carers" and "K013" in w["message"] for w in b.warnings)
 

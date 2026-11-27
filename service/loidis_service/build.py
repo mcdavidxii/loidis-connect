@@ -1,5 +1,5 @@
 """Turn the bookings, the CareLineLive data and the settings file into one engine problem per
-planning region (Leeds; Weymouth, which includes the Dorchester team, by default).
+planning region (Leeds, Weymouth and Dorchester, by default).
 
 Follows tools/shadow_trial/prepare_inputs.py and build_problem.py, with the settings file in
 place of the trial's placeholders:
@@ -230,6 +230,7 @@ def build(
 
     # ---- regions of visits --------------------------------------------------------------
     def region_for(b: Booking) -> str | None:
+        # A booking that lists several teams goes to the region of the first mapped team.
         for t in b.teams:
             r = region_of_team.get(t.lower())
             if r:

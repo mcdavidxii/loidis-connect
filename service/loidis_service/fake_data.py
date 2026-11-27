@@ -213,10 +213,9 @@ def agency() -> tuple[list[FCarer], list[FClient], list[FVisit]]:
     used: dict[tuple[str, int], int] = {}
     for v in visits:
         cl = next(c for c in clients if c.id == v.client)
-        region = "Leeds" if cl.team == "Leeds" else "Weymouth"
         pool = []
         for c in carers:
-            if (c.team == "Leeds") != (region == "Leeds") or c.id == "K013":
+            if c.team != cl.team or c.id == "K013":  # each area has its own carers
                 continue
             for b in c.hours.get(DAYS[v.day], []):
                 s, e = _m(b["start"]), _m(b["end"])
