@@ -106,6 +106,19 @@ def _saved_days_after(problem: Problem, carer: Carer, day: int) -> int:
     )
 
 
+def _pin_range(visit: Visit, pin: Pin | None) -> tuple[int, int]:
+    """Start range of a visit: its window, narrowed to the pin's tolerance (improve mode).
+    A never-late visit (late_window) whose pin starts after the booked start would get an empty
+    range, so the coordinator's own pinned time stays allowed: the range becomes that one minute."""
+    if not pin:
+        return visit.earliest, visit.latest
+    lo = max(visit.earliest, pin.start - pin.tolerance)
+    hi = min(visit.latest, pin.start + pin.tolerance)
+    if lo > hi and visit.late_window is not None and pin.start > visit.latest:
+        lo = hi = pin.start
+    return lo, hi
+
+
 def _booked_visit_fits(
     visits: list[Visit], pins: dict[str, Pin], carer_id: str, start: int, end: int,
 ) -> bool:
@@ -114,11 +127,8 @@ def _booked_visit_fits(
         pin = pins.get(v.id)
         if carer_id not in (pin.carers if pin else v.current_carers):
             continue
-        lo = max(v.earliest, start)
-        hi = v.latest
-        if pin:
-            lo = max(lo, pin.start - pin.tolerance)
-            hi = min(hi, pin.start + pin.tolerance)
+        lo, hi = _pin_range(v, pin)
+        lo = max(lo, start)
         if lo <= hi and lo + v.duration <= end:
             return True
     return False
@@ -268,8 +278,7 @@ def _solve_day_once(
         for vi, (carer, block) in enumerate(vehicles):
             if carer_rule_failure(problem, carer, visit):
                 continue
-            lo = max(visit.earliest, pin.start - pin.tolerance) if pin else visit.earliest
-            hi = min(visit.latest, pin.start + pin.tolerance) if pin else visit.latest
+            lo, hi = _pin_range(visit, pin)
             end = min(block.end, latest_visit_end.get(carer.id, block.end))
             start = max(lo, block.start)
             if start > hi or start + visit.duration > end:
@@ -303,7 +312,10 @@ def _solve_day_once(
     n_veh = len(vehicles)
     locations = [carer.home for carer, _ in vehicles]
     locations += [problem.client_by_id[v.client_id].location for v, _ in stops]
-    service = [0] * n_veh + [v.duration for v, _ in stops]  # time on site
+    service = [0] * n_veh + [v.duration for v, _ in stops]  # time on site (reported)
+    # routing time on site: also holds the learned overrun buffer, so the next visit cannot be
+    # planned within it; never charged on the trip home, never shown in a stop's end
+    buffer = [0] * n_veh + [max(0, v.buffer_after) for v, _ in stops]
     counted = [0] * n_veh + [problem.counted_minutes(v) for v, _ in stops]  # towards hours
     client_of = [None] * n_veh + [v.client_id for v, _ in stops]
     current_of = [None] * n_veh + [v.current_carers for v, _ in stops]
@@ -314,6 +326,18 @@ def _solve_day_once(
         mode: [[tp.minutes(locations[i], locations[j], mode) for j in range(n)] for i in range(n)]
         for mode in MODES
     }
+    # learned slow-period extra: car travel into a visit takes travel_extra more minutes (never where
+    # there is no trip). It is measured against the travel estimate, so it applies only to estimated
+    # trips: a learned pair already includes slow periods and gets no extra. Added to the matrix, so
+    # the time dimension, the travel cost and the reported travel_before all agree.
+    is_learned = getattr(tp, "is_learned", None)
+    for j in range(n_veh, n):
+        extra = max(0, stops[j - n_veh][0].travel_extra)
+        if extra:
+            row = travel["car"]
+            for i in range(n):
+                if row[i][j] > 0 and not (is_learned and is_learned(locations[i], locations[j], "car")):
+                    row[i][j] += extra
     dist = [[tp.miles(locations[i], locations[j]) for j in range(n)] for i in range(n)]
 
     no_overlap_pairs = _no_overlap_pairs([v for v in visits if v.id not in result.unfilled])
@@ -329,7 +353,8 @@ def _solve_day_once(
         # time = service at the stop you leave + travel to the next one
         time_cb = {
             mode: routing.RegisterTransitMatrix(
-                [[service[i] + travel[mode][i][j] for j in range(n)] for i in range(n)]
+                [[service[i] + (buffer[i] if j >= n_veh else 0) + travel[mode][i][j] for j in range(n)]
+                 for i in range(n)]
             )
             for mode in MODES
         }
@@ -399,13 +424,7 @@ def _solve_day_once(
         for k, (visit, slot) in enumerate(stops):
             idx = manager.NodeToIndex(n_veh + k)
             pin = pins.get(visit.id)
-            if pin:
-                time_dim.CumulVar(idx).SetRange(
-                    max(visit.earliest, pin.start - pin.tolerance),
-                    min(visit.latest, pin.start + pin.tolerance),
-                )
-            else:
-                time_dim.CumulVar(idx).SetRange(visit.earliest, visit.latest)
+            time_dim.CumulVar(idx).SetRange(*_pin_range(visit, pin))
             # a moved visit starts on the time step (the coordinator books on the quarter-hour);
             # the booked start stays allowed even when it is off the grid. Time-critical
             # visits (window 0) have a single value already.
@@ -417,7 +436,7 @@ def _solve_day_once(
                 for booked in (visit.start, pin.start if pin else None):
                     if booked is not None and lo <= booked <= hi:
                         keep.add(booked)
-                if allowance and (visit.id not in (free_starts or ())):
+                if allowance and visit.may_be_late and (visit.id not in (free_starts or ())):
                     # a late arrival is not a retime, so it may sit off the grid
                     for t in range(visit.start + 1, visit.start + allowance + 1):
                         if lo <= t <= hi:

@@ -52,11 +52,61 @@ DEFAULT_AGENCY = {
     "day_spread_pence": DEFAULT_DAY_SPREAD_PENCE,
     # a visit may start up to this many minutes after its booked start when back-to-back travel
     # needs it, costed below moving a visit; never time-critical visits (docs/DECISIONS.md, 2026-11-24)
-    "late_arrival_minutes": 0,  # off by default: on 23-29 Nov it kept 21 more carers but moved more visits by over 15 min (single runs); see docs/DECISIONS.md
-    "time_step_minutes": 1,  # exact minutes by default: fill comes first (15-minute steps cost ~22 fills on 23-29 Nov); see docs/DECISIONS.md
+    "late_arrival_minutes": 15,  # the coordinator's way (docs/DECISIONS.md, 2026-11-26): up to 15 minutes late rather than move or lose a visit
+    # pence per minute of a late arrival within the allowance; 0 to the move cost (a late minute stays no dearer than a moved one)
+    "late_cost_pence_per_min": 45,
+    # use the learned travel, slow-period and overrun figures (settings `learned_times`) when there are any
+    "use_learned_times": True,
+    "time_step_minutes": 15,  # the coordinator's way (docs/DECISIONS.md, 2026-11-26); a day with unfilled visits is retried with exact minutes for those visits only
+    # morning, tea and bed visits are never late (the coordinator's rule): they may start up to
+    # never_late_early_minutes early instead. Lunch and other visits keep late_arrival_minutes.
+    "never_late_calls": True,
+    "never_late_early_minutes": 15,
+    # used only when the booking type does not say which call it is: [start, end), HH:MM
+    "call_time_bands": {"morning": ["06:00", "11:30"], "tea": ["15:00", "18:45"], "bed": ["19:00", "22:00"]},
+    # booking-type words (whole words, any case) naming each call; "other" names a different kind of visit
+    "call_booking_type_words": {
+        "morning": ["morning", "breakfast"],
+        "tea": ["tea", "teatime"],
+        "bed": ["bed", "bedtime"],
+        "other": ["lunch", "respite", "domestic", "night", "sleep", "social", "shopping", "sit", "escort"],
+    },
 }
 TIME_STEPS = (1, 5, 10, 15, 30)
 LATE_ARRIVALS = (0, 5, 10, 15)
+CALLS = ("morning", "tea", "bed")
+
+
+_HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def _validate_never_late(agency: dict) -> None:
+    """Fill defaults for the never-late settings (old files lack them) and validate them."""
+    for key in ("never_late_calls", "never_late_early_minutes", "call_time_bands", "call_booking_type_words"):
+        if agency.get(key) is None:
+            agency[key] = json.loads(json.dumps(DEFAULT_AGENCY[key]))
+    if not isinstance(agency["never_late_calls"], bool):
+        raise ServiceError("agency.never_late_calls must be true or false.", 422)
+    early = agency["never_late_early_minutes"]
+    if not isinstance(early, int) or isinstance(early, bool) or not 0 <= early <= 60 or early % 5:
+        raise ServiceError("agency.never_late_early_minutes must be 0 to 60 in steps of 5.", 422)
+    bands = agency["call_time_bands"]
+    if not isinstance(bands, dict) or set(bands) != set(CALLS):
+        raise ServiceError("agency.call_time_bands must have morning, tea and bed.", 422)
+    for call, band in bands.items():
+        ok = (isinstance(band, (list, tuple)) and len(band) == 2
+              and all(isinstance(t, str) and _HHMM.match(t) for t in band))
+        if not ok or band[0] >= band[1]:
+            raise ServiceError(f"agency.call_time_bands.{call} must be a start and a later end, as HH:MM.", 422)
+    words = agency["call_booking_type_words"]
+    if not isinstance(words, dict) or set(words) != {*CALLS, "other"}:
+        raise ServiceError("agency.call_booking_type_words must have morning, tea, bed and other.", 422)
+    clean = {}
+    for key, lst in words.items():
+        if not isinstance(lst, list) or not all(isinstance(w, str) and w.strip() for w in lst):
+            raise ServiceError(f"agency.call_booking_type_words.{key} must be a list of words.", 422)
+        clean[key] = [w.strip().lower() for w in lst]
+    agency["call_booking_type_words"] = clean
 
 
 SETTINGS_VERSION = 2  # 2 added client_schedules; version 1 files load with none
@@ -319,6 +369,8 @@ class SettingsFile:
     carer_name_matches: list[dict] = field(default_factory=list)
     client_schedules: dict[str, ClientSchedule] = field(default_factory=dict)
     tolerance_defaulted: bool = True  # the file did not set agency.arrival_tolerance_minutes
+    # figures learned from CareLineLive visit times reports (docs/ENGINE_API.md); None until applied
+    learned_times: dict | None = None
 
     # --- lookups -------------------------------------------------------------------
     def carer(self, carer_id: str) -> CarerSettings | None:
@@ -356,7 +408,7 @@ class SettingsFile:
                 "time_critical_booking_types": c.time_critical_booking_types,
             }
 
-        return {
+        out = {
             "version": SETTINGS_VERSION,
             "saved_at": self.saved_at,
             "agency": self.agency,
@@ -365,6 +417,9 @@ class SettingsFile:
             "carer_name_matches": self.carer_name_matches,
             "client_schedules": {cid: sc.to_dict() for cid, sc in self.client_schedules.items()},
         }
+        if self.learned_times is not None:
+            out["learned_times"] = self.learned_times
+        return out
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), indent=2)
@@ -404,12 +459,28 @@ class SettingsFile:
             agency["late_arrival_minutes"] = DEFAULT_AGENCY["late_arrival_minutes"]
         if agency["late_arrival_minutes"] not in LATE_ARRIVALS or isinstance(agency["late_arrival_minutes"], bool):
             raise ServiceError("agency.late_arrival_minutes must be one of 0, 5, 10 or 15.", 422)
+        _validate_never_late(agency)
+        move_cost = agency.get("move_cost_pence_per_min")
+        given_late = raw["agency"].get("late_cost_pence_per_min") if isinstance(raw.get("agency"), dict) else None
+        if given_late is None:  # missing: the default, kept within a lower move cost (Balance = 15)
+            default_late = DEFAULT_AGENCY["late_cost_pence_per_min"]
+            agency["late_cost_pence_per_min"] = (min(default_late, int(move_cost))
+                                                 if isinstance(move_cost, (int, float)) and not isinstance(move_cost, bool) and move_cost >= 0
+                                                 else default_late)
+        late_cost = agency["late_cost_pence_per_min"]
+        if (not isinstance(late_cost, int) or isinstance(late_cost, bool) or late_cost < 0
+                or (isinstance(move_cost, (int, float)) and not isinstance(move_cost, bool) and late_cost > move_cost)):
+            raise ServiceError("agency.late_cost_pence_per_min must be a whole number from 0 up to the move cost.", 422)
         if agency.get("working_days_mode") is None:
             agency["working_days_mode"] = DEFAULT_AGENCY["working_days_mode"]
         if agency["working_days_mode"] not in WORKING_DAYS_MODES:
             raise ServiceError('agency.working_days_mode must be "preferred" or "fixed".', 422)
         if agency.get("off_pattern_day_pence") is None:
             agency["off_pattern_day_pence"] = DEFAULT_AGENCY["off_pattern_day_pence"]
+        if agency.get("use_learned_times") is None:
+            agency["use_learned_times"] = DEFAULT_AGENCY["use_learned_times"]
+        if not isinstance(agency["use_learned_times"], bool):
+            raise ServiceError("agency.use_learned_times must be true or false.", 422)
         if agency.get("day_spread_pence") is None:
             agency["day_spread_pence"] = DEFAULT_AGENCY["day_spread_pence"]
         spread = agency["day_spread_pence"]
@@ -503,6 +574,9 @@ class SettingsFile:
                     time_critical_booking_types=list(c.get("time_critical_booking_types") or []),
                 )
             )
+        learned = raw.get("learned_times")
+        if learned is not None and not isinstance(learned, dict):
+            raise ServiceError("learned_times in the settings file must be an object.", 422)
         matches = [
             {"booking_name": str(m["booking_name"]), "carer_id": str(m["carer_id"])}
             for m in raw.get("carer_name_matches") or []
@@ -512,6 +586,7 @@ class SettingsFile:
             saved_at=raw.get("saved_at"), agency=agency, carers=carers, clients=clients,
             carer_name_matches=matches, tolerance_defaulted=tolerance_defaulted,
             client_schedules=parse_client_schedules(raw.get("client_schedules")),
+            learned_times=learned,
         )
 
 

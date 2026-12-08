@@ -78,3 +78,42 @@ def test_allowed_with_role_and_audited_with_ids_and_counts_only(env, files):
     blob = json.dumps(entries, default=str)
     for carer in report.json()["carers"]:
         assert carer["name"] not in blob
+
+
+def test_learn_sync_and_quality_need_a_role_and_are_audited_without_names(env, files):
+    from test_quality import NAMES, sample, xlsx
+
+    c, entries = env
+    h = as_role("coordinator")
+    visit_times = xlsx(sample())
+
+    def learn(headers=None):
+        return c.post("/schedules/learn", headers=headers or {}, files=[
+            ("bookings", ("b.csv", files["bookings"])), ("visit_times", ("v.xlsx", visit_times))])
+
+    def quality(headers=None):
+        return c.post("/quality/visit-times", headers=headers or {}, files=[("visit_times", ("v.xlsx", visit_times))])
+
+    def sync(headers=None):
+        return c.post("/sync", headers=headers or {}, files={"settings": ("s.json", files["settings"])})
+
+    calls = {"learn": learn, "quality": quality, "sync": sync}
+    for name, call in calls.items():
+        assert call().status_code == 401, name
+        assert call(as_role("admin")).status_code == 403, name  # admin has no personal-data access
+    assert entries == []
+
+    got = {name: call(h) for name, call in calls.items()}
+    assert all(r.status_code == 200 for r in got.values()), {n: r.text[:200] for n, r in got.items()}
+    assert [(e["action"], e["entity"], e["entity_id"]) for e in entries] == [("view", "run", None)] * 3
+    assert all(e["user_id"] == USERS["coordinator"].id for e in entries)
+    learned = entries[0]
+    assert learned["counts"]["bookings"] > 0 and learned["counts"]["clients"] > 0
+    assert learned["counts"]["visit_times"] == got["learn"].json()["visit_times_info"]["rows"]
+    assert "visit_times" in learned["fields"]
+    blob = json.dumps(entries, default=str)
+    for n in NAMES:
+        for word in n.replace(",", "").split():
+            assert word not in blob
+    for carer in got["sync"].json()["carers"]:
+        assert carer["name"] not in blob

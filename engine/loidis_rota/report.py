@@ -86,9 +86,9 @@ def build_report(problem: Problem, week: list[DayResult], settings_note: str = "
         assigned = item["assigned"]
         item["time_changed"] = bool(assigned) and day.starts.get(v.id) != v.start
         # a small late start (1..late_arrival_minutes after the booked start) is a late arrival, not
-        # a retime: the booked time stays, the carer arrives late. Never for time-critical visits.
+        # a retime: the booked time stays, the carer arrives late. Never for time-critical or never-late visits.
         late = (day.starts.get(v.id) or v.start) - v.start
-        item["_late"] = bool(assigned) and v.window > 0 and 1 <= late <= s.late_arrival_minutes
+        item["_late"] = bool(assigned) and v.window > 0 and v.may_be_late and 1 <= late <= s.late_arrival_minutes
         if v.current_carers:
             item["current_carers"] = list(v.current_carers)
             item["carer_changed"] = bool(assigned) and set(assigned) != set(v.current_carers)

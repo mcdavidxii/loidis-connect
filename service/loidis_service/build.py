@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
+from .calls import call_of
 from .bookings import Booking, monday_of, short_client_name
 from .cll import ApiCarer, ApiData
 from .counting import visit_kind
@@ -26,13 +27,13 @@ from .continuity import RECENT_SHARE, parse_continuity, recent_carers_from_repor
 from .errors import ServiceError
 from .matching import carer_name_sets, match_carers
 from .routing import road_provider
-from .settings_file import DAYS, DEFAULT_MAX_DAYS_WEEK, DEFAULT_WEEKLY_MAX_HOURS, SettingsFile, norm_name, settings_warnings
+from .settings_file import DAYS, DEFAULT_AGENCY, DEFAULT_MAX_DAYS_WEEK, DEFAULT_WEEKLY_MAX_HOURS, SettingsFile, norm_name, settings_warnings
 
 from loidis_rota.models import (  # noqa: E402
     Absence, Block, Carer, Client, Location, Problem, Settings, Visit,
 )
 from loidis_rota.rules import carer_rule_failure, fits_block  # noqa: E402
-from loidis_rota.travel import distance_km, travel_minutes  # noqa: E402
+from loidis_rota.travel import LearnedTravel, distance_km, travel_minutes  # noqa: E402
 
 NOT_CHECKED = date.max  # "no expiry known": the rule is not checked, and a warning is raised
 FAR_HOME_KM = 100  # a geocoded home this far from every client the carer visits is unusable
@@ -52,6 +53,8 @@ class VisitMeta:
     booking: Booking
     locked: bool
     lock_reason: str | None
+    call: str | None = None  # "morning", "tea" or "bed" when the never-late rule classed this visit
+    never_late: bool = False  # planned never after its booked start (may start earlier)
 
 
 @dataclass
@@ -80,6 +83,42 @@ class Build:
     draft: bool = False  # made from client schedules, not from generated CareLineLive bookings
     carer_names: dict[str, str] = field(default_factory=dict)  # carer id -> display name (all candidates)
     working_days_mode: str = "preferred"  # agency setting: "preferred" or "fixed"
+
+
+def _hhmm_minutes(text) -> int | None:
+    try:
+        h, m = str(text).split(":")
+        return int(h) * 60 + int(m)
+    except (ValueError, TypeError):
+        return None
+
+
+def learned_figures(settings: SettingsFile | None, agency: dict) -> dict | None:
+    """The learned travel, slow-period and overrun figures to plan with, or None when there are
+    none or the agency turned them off (`use_learned_times`)."""
+    if not agency.get("use_learned_times", True):
+        return None
+    learned = getattr(settings, "learned_times", None) if settings is not None else None
+    return learned if isinstance(learned, dict) and learned else None
+
+
+def peak_extra_for(learned: dict, booking: Booking) -> int:
+    """Learned extra minutes of car travel into a visit booked in a slow period: the largest entry
+    whose window holds the booked start (`from` <= start < `to`) and whose team is the booking's
+    team (or is null, meaning every team)."""
+    best = 0
+    if learned.get("peak_extra_basis") != "travel_estimate":
+        return 0  # "lateness_back_to_back" figures are lateness, not extra travel: informational only
+    teams = {t.lower() for t in booking.teams}
+    for e in learned.get("peak_extra") or []:
+        lo, hi = _hhmm_minutes(e.get("from")), _hhmm_minutes(e.get("to"))
+        if lo is None or hi is None or not lo <= booking.start < hi:
+            continue
+        team = e.get("team")
+        if team and str(team).lower() not in teams:
+            continue
+        best = max(best, int(e.get("minutes") or 0))
+    return best
 
 
 def _pad_blocks(blocks: list[Block], critical: list, week_start: date, home: Location, mode: str) -> int:
@@ -383,14 +422,22 @@ def build(
              "counted as familiar to each client. Continuity figures are only as good as that.")
 
     preferred_days = agency.get("working_days_mode", "preferred") == "preferred"
+    learned = learned_figures(settings, agency)
+    learned_overruns = {(str(e.get("client_id")), str(e.get("booking_type"))): int(e.get("minutes") or 0)
+                        for e in (learned or {}).get("overruns") or [] if int(e.get("minutes") or 0) > 0}
+    learned_stats = {"pairs": 0, "buffers": 0, "peak": 0}
 
     # ---- engine settings --------------------------------------------------------------------
     def engine_settings() -> Settings:
         s = Settings()
         s.shift_pence_per_min = int(agency["move_cost_pence_per_min"])
-        s.time_step_minutes = int(agency.get("time_step_minutes") or 1)
+        step = agency.get("time_step_minutes")
+        s.time_step_minutes = int(step) if step else DEFAULT_AGENCY["time_step_minutes"]
         late = agency.get("late_arrival_minutes")
-        s.late_arrival_minutes = max(0, int(late)) if late is not None else 0  # off by default (DEFAULT_AGENCY)
+        s.late_arrival_minutes = max(0, int(late)) if late is not None else DEFAULT_AGENCY["late_arrival_minutes"]
+        late_cost = agency.get("late_cost_pence_per_min")
+        s.late_pence_per_min = max(0, int(late_cost)) if late_cost is not None else DEFAULT_AGENCY["late_cost_pence_per_min"]
+        s.late_pence_per_min = min(s.late_pence_per_min, s.shift_pence_per_min)  # never above the move cost
         s.off_pattern_day_pence = max(0, int(agency.get("off_pattern_day_pence") or 0)) if preferred_days else 0
         s.day_spread_pence = max(0, int(agency.get("day_spread_pence") or 0)) if preferred_days else 0
         s.continuity_penalty_pence = int(agency["continuity_weight_pence"])
@@ -407,6 +454,8 @@ def build(
         return s
 
     window = max(0, int(agency["move_window_minutes"]))
+    never_late_on = bool(agency.get("never_late_calls", DEFAULT_AGENCY["never_late_calls"]))
+    never_late_early = int(agency.get("never_late_early_minutes", DEFAULT_AGENCY["never_late_early_minutes"]))
     seconds = max(1, int(agency["search_seconds_per_day"]))
 
     # ---- per region -------------------------------------------------------------------------
@@ -643,17 +692,32 @@ def build(
                 reason = "locked by coordinator"
             elif critical:
                 reason = "time-critical booking type"
+            buffer_after = learned_overruns.get((b.client_id, b.booking_type), 0) if learned else 0
+            travel_extra = peak_extra_for(learned, b) if learned else 0
+            learned_stats["buffers"] += 1 if buffer_after else 0
+            learned_stats["peak"] += 1 if travel_extra else 0
+            v_window = 0 if (critical or guest_locked) else window
+            v_late_window: int | None = None
+            call = call_of(b.booking_type, b.start, agency) if never_late_on else None
+            # a morning, tea or bed visit is never late; it may start earlier instead. A visit
+            # already locked to its booked time (window 0) keeps that.
+            never_late = call is not None and v_window > 0
+            if never_late:
+                v_window = min(never_late_early, v_window)
+                v_late_window = 0
             visits.append(
                 Visit(
                     id=b.booking_id, client_id=b.client_id, day=(b.day - week_start).days,
-                    start=b.start, window=0 if (critical or guest_locked) else window, duration=b.duration,
+                    start=b.start, window=v_window, late_window=v_late_window, duration=b.duration,
                     carers_needed=b.expected,
                     required_skills=list(ss.required_skills) if ss else [],
                     locked_carers=locked_carers, kind=visit_kind(b),
                     current_carers=cur if mode == "improve" else [],
+                    buffer_after=buffer_after, travel_extra=travel_extra,
                 )
             )
-            meta[b.booking_id] = VisitMeta(b, critical or bool(locked_carers), reason)
+            meta[b.booking_id] = VisitMeta(
+                b, critical or bool(locked_carers), reason, call=call if never_late else None, never_late=never_late)
 
         problem = Problem(week_start, clients, carers, visits, absences, engine_settings())
         # real road travel for car trips if a local OSRM server is set up for this region; the same
@@ -665,6 +729,18 @@ def build(
         if provider is not None:
             problem.travel = provider
         routing_infos.append(rinfo)
+        if learned:
+            # learned door-to-door minutes for client pairs seen at least 3 times (see
+            # learned_times schema), by place; clients with no geocoded address have no real place
+            place = {c.id: c.location for c in clients if c.id in locs}
+            pairs = {}
+            for e in learned.get("pair_travel") or []:
+                a, b2 = place.get(str(e.get("from"))), place.get(str(e.get("to")))
+                if a is not None and b2 is not None and a != b2 and int(e.get("minutes") or 0) > 0:
+                    pairs[(a, b2)] = int(e["minutes"])
+            if pairs:
+                problem.travel = LearnedTravel(problem.travel, pairs)
+                learned_stats["pairs"] += len(pairs)
         locked_outside += _lock_outside_hours(problem, meta, current)
         regions.append(
             RegionBuild(
@@ -747,6 +823,13 @@ def build(
             notices.append({
                 "code": "clients_suspended",
                 "message": f"{info['suspended']} suspended client(s) were left out of this draft."})
+    if learned and any(learned_stats.values()):
+        notices.append({
+            "code": "learned_times_used",
+            "message": f"Learned times used: {learned_stats['pairs']} client-to-client travel time(s), "
+                       f"{learned_stats['peak']} visit(s) with extra travel in a slow period, "
+                       f"{learned_stats['buffers']} visit(s) with a buffer after for a usual overrun. "
+                       "Visit lengths are as booked."})
     if history:
         notices.append({
             "code": "continuity_from_history",

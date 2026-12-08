@@ -174,8 +174,8 @@ def test_time_step_default_setting_and_validation(files):
     d = json.loads(files["settings"])
     d["agency"].pop("time_step_minutes", None)
     s = SettingsFile.from_dict(d)
-    assert s.agency["time_step_minutes"] == 1  # a file saved before the setting existed: exact minutes (fill first)
-    assert build(rows, fetch_api_data(), s, "improve", 1000, {}, None).regions[0].problem.settings.time_step_minutes == 1
+    assert s.agency["time_step_minutes"] == 15  # a file saved before the setting existed: the coordinator's quarter-hour
+    assert build(rows, fetch_api_data(), s, "improve", 1000, {}, None).regions[0].problem.settings.time_step_minutes == 15
     d["agency"]["time_step_minutes"] = 5
     s5 = SettingsFile.from_dict(d)
     assert build(rows, fetch_api_data(), s5, "improve", 1000, {}, None).regions[0].problem.settings.time_step_minutes == 5

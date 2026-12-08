@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { DEFAULT_MAX_DAYS_WEEK, MAX_SUGGESTED_DAYS_WEEK, DEFAULT_WEEKLY_MAX_HOURS, MOVE_COST_BALANCE, MOVE_COST_KEEP_TIME, hasAnyHours, isAnyTime, moveCostChoice, settingsToJson, settingsWarnings } from "@/lib/settings";
+import { DEFAULT_AGENCY, DEFAULT_MAX_DAYS_WEEK, MAX_SUGGESTED_DAYS_WEEK, DEFAULT_WEEKLY_MAX_HOURS, MOVE_COST_BALANCE, MOVE_COST_KEEP_TIME, hasAnyHours, isAnyTime, moveCostChoice, settingsToJson, settingsWarnings } from "@/lib/settings";
 import { DAYS, DAY_LABELS, type DayKey, type HoursBlock, type SettingsCarer, type SettingsClient } from "@/lib/types";
 import { areaLabel } from "@/lib/areas";
 import { WORKING_DAYS_TEMPLATE, applyWorkingDays, matchWorkingDays, parseWorkingDaysCsv, suggestWorkingDays, type WorkingDaysMatch } from "@/lib/workingDays";
@@ -631,7 +631,13 @@ function NumberInput({
 function AgencyTab() {
   const { settings, setSettings } = useApp();
   const a = settings.agency;
-  const set = (p: Partial<typeof a>) => setSettings((s) => ({ ...s, agency: { ...s.agency, ...p } }));
+  // A late minute may not cost more than a moved one (the service rejects it), so lowering the move cost lowers it too.
+  const set = (p: Partial<typeof a>) =>
+    setSettings((s) => {
+      const agency = { ...s.agency, ...p };
+      if (p.move_cost_pence_per_min != null && (agency.late_cost_pence_per_min ?? 0) > p.move_cost_pence_per_min) agency.late_cost_pence_per_min = p.move_cost_pence_per_min;
+      return { ...s, agency };
+    });
   const rows: { name: string; input: ReactNode; meaning: string }[] = [
     {
       name: "How far a visit may move",
@@ -664,17 +670,77 @@ function AgencyTab() {
       name: "Late arrival allowed for back-to-back visits",
       meaning: "When two visits are booked back to back and the travel does not fit, the carer may arrive a few minutes late instead of the visit being moved or given to someone else. The visit keeps its full length, time-critical visits are never late, and every late arrival is listed on the plan for you to approve. Carers already do this in practice.",
       input: (
-        <select
-          aria-label="Late arrival allowed for back-to-back visits"
-          className={inputCls}
-          value={a.late_arrival_minutes ?? 0}
-          onChange={(e) => set({ late_arrival_minutes: Number(e.target.value) })}
-        >
-          <option value={0}>None (recommended)</option>
-          <option value={5}>Up to 5 minutes</option>
-          <option value={10}>Up to 10 minutes</option>
-          <option value={15}>Up to 15 minutes</option>
-        </select>
+        <span className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Late arrival allowed for back-to-back visits"
+            className={inputCls}
+            value={a.late_arrival_minutes ?? 15}
+            onChange={(e) => set({ late_arrival_minutes: Number(e.target.value) })}
+          >
+            <option value={0}>None</option>
+            <option value={5}>Up to 5 minutes</option>
+            <option value={10}>Up to 10 minutes</option>
+            <option value={15}>Up to 15 minutes (recommended)</option>
+          </select>
+          {(a.late_arrival_minutes ?? 15) > 0 && (
+            <NumberInput label="Cost of a late minute (advanced)" suffix="p a minute" value={a.late_cost_pence_per_min ?? 45} onChange={(v) => set({ late_cost_pence_per_min: Math.max(0, Math.min(a.move_cost_pence_per_min, Math.round(v ?? 45))) })} />
+          )}
+        </span>
+      ),
+    },
+    {
+      name: "Morning, tea and bed visits are never late",
+      meaning: `They may start up to ${a.never_late_early_minutes ?? 15} minutes early instead. Lunch and other visits keep the late arrival allowance.`,
+      input: (
+        <span className="flex flex-col gap-2">
+          <span className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={a.never_late_calls ?? true}
+                onChange={(e) => set({ never_late_calls: e.target.checked })}
+              />
+              Morning, tea and bed visits are never late
+            </label>
+            {(a.never_late_calls ?? true) && (
+              <select
+                aria-label="How early a morning, tea or bed visit may start"
+                className={inputCls}
+                value={a.never_late_early_minutes ?? 15}
+                onChange={(e) => set({ never_late_early_minutes: Number(e.target.value) })}
+              >
+                {[0, 5, 10, 15, 30].map((m) => (
+                  <option key={m} value={m}>{m === 0 ? "Not earlier either" : `Up to ${m} minutes early`}</option>
+                ))}
+              </select>
+            )}
+          </span>
+          {(a.never_late_calls ?? true) && (
+            <span className="flex flex-col gap-1">
+              <span className="text-xs text-slate-500">Used only when the booking type doesn&apos;t say which call it is</span>
+              <span className="flex flex-wrap items-center gap-3">
+                {(["morning", "tea", "bed"] as const).map((call) => {
+                  const bands = a.call_time_bands ?? DEFAULT_AGENCY.call_time_bands!;
+                  const [from, to] = bands[call];
+                  const label = call === "morning" ? "Morning" : call === "tea" ? "Tea" : "Bed";
+                  const put = (i: 0 | 1, v: string) => {
+                    const next: [string, string] = [from, to];
+                    next[i] = v;
+                    if (v) set({ call_time_bands: { ...bands, [call]: next } });
+                  };
+                  return (
+                    <span key={call} className="flex items-center gap-1">
+                      {label}
+                      <input type="time" aria-label={`${label} from`} className={inputCls} value={from} onChange={(e) => put(0, e.target.value)} />
+                      to
+                      <input type="time" aria-label={`${label} until`} className={inputCls} value={to} onChange={(e) => put(1, e.target.value)} />
+                    </span>
+                  );
+                })}
+              </span>
+            </span>
+          )}
+        </span>
       ),
     },
     {
@@ -699,18 +765,18 @@ function AgencyTab() {
     },
     {
       name: "Move visits in steps of",
-      meaning: "A moved visit starts on this step (15 = :00, :15, :30, :45), like the times you book. A visit left where it was keeps its booked time. Steps leave fewer start times, so fewer visits may be filled: on 23-29 Nov, 15-minute steps filled 22 fewer of 1,067.",
+      meaning: "A moved visit starts on this step (15 = :00, :15, :30, :45), like the times you book. A visit left where it was keeps its booked time. Steps leave fewer start times; when a day would leave visits unfilled, those visits alone are retried at exact minutes, so fill is not lost.",
       input: (
         <select
           aria-label="Move visits in steps of"
           className={inputCls}
-          value={a.time_step_minutes ?? 1}
+          value={a.time_step_minutes ?? 15}
           onChange={(e) => set({ time_step_minutes: Number(e.target.value) })}
         >
-          <option value={1}>Exact minutes (fills the most, recommended)</option>
+          <option value={1}>Exact minutes (fills the most)</option>
           <option value={5}>5 minutes</option>
           <option value={10}>10 minutes</option>
-          <option value={15}>15 minutes (:00, :15, :30, :45; fewer visits filled)</option>
+          <option value={15}>15 minutes (:00, :15, :30, :45) (recommended)</option>
           <option value={30}>30 minutes</option>
         </select>
       ),

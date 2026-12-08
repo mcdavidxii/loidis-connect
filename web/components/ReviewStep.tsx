@@ -22,6 +22,7 @@ import {
   IconUnallocated,
   IconWarning,
 } from "./icons";
+import { QualityCheck } from "./QualityCheck";
 import { Roster } from "./Roster";
 import { downloadText } from "./SettingsStep";
 import { Badge, Button, Notice, PageHeader, ScrollBox, Section, StatPanel, tableCls, tdCls, thCls } from "./ui";
@@ -588,6 +589,7 @@ export function ReviewStep() {
       <div className="w-full">
         <PageHeader title="Suggestions" />
         <Notice title="No result yet">Make suggestions first.</Notice>
+        <div className="mt-6"><QualityCheck /></div>
       </div>
     );
   }
@@ -652,6 +654,7 @@ export function ReviewStep() {
 
       <Unallocated result={result} />
       {result.mode === "improve" && <Changes result={result} />}
+      <QualityCheck />
     </div>
   );
 }

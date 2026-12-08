@@ -953,3 +953,62 @@ def test_fortnightly_is_still_detected_and_flagged_when_it_has_ended(client):
     ended = _learn_weeks(client, 10, _wk_rows("C01", [0, 2, 4]))
     assert _visits(ended, "api-C01") == []
     assert ended["possibly_ended"]["api-C01"]["items"][0]["repeat"] == "fortnightly"
+
+
+# --------------------------------------------------------------------------- varying time fallback
+def _timed_rows(cid, week_starts, typ="Bed Visit", day=1):
+    """week_starts: list of (week, start minute); one booking each."""
+    rows = []
+    for w, s in week_starts:
+        rows += _wk_rows(cid, [w], day=day, start=s, typ=typ)
+    return rows
+
+
+def _varying_pattern():
+    # 13 of 25 weeks; all four recent weeks (21-24); 19:15 x4, 19:45 x2, 20:00 x6, 20:30 x1
+    ws = [(w, 1155) for w in (0, 3, 6, 9)] + [(w, 1200) for w in (1, 4, 7, 10, 13)]
+    ws += [(21, 1185), (22, 1185), (23, 1200), (24, 1230)]
+    return ws
+
+
+def test_varying_booking_times_become_one_weekly_visit_and_are_flagged(client):
+    out = _learn_weeks(client, 25, _timed_rows("C01", _varying_pattern()))
+    v = _visits(out, "api-C01")
+    assert len(v) == 1 and v[0]["days"] == ["tue"] and v[0]["repeat"] == "weekly"
+    assert v[0]["booking_type"] == "Bed Visit"
+    assert v[0]["start"] == "19:50"  # median of the recent starts 19:45, 19:45, 20:00, 20:30
+    assert not [o for o in out["one_offs"] if o["client_id"] == "api-C01"]
+    assert out["visit_rules"]["api-C01"][v[0]["id"]]["rule"] == "varying_time"
+    flags = [f for f in out["flags"] if f["client_id"] == "api-C01" and f["change"] == "variation"]
+    assert len(flags) == 1 and flags[0]["kind"] == "changed_in_period"
+    assert flags[0]["from_start"] == "19:15" and flags[0]["to_start"] == "19:50" and flags[0]["week"] is None
+    assert "19:15 to 20:30" in flags[0]["detail"] and "planned as one weekly visit at 19:50" in flags[0]["detail"]
+    assert out["counts"]["weekly"] >= 1 and out["counts"]["possibly_ended"] == 0
+
+
+def test_two_separate_visits_on_one_date_do_not_use_the_varying_time_fallback(client):
+    # two lunch visits on the same day in several weeks, each only in 4 of 10 weeks (not recent)
+    rows = _timed_rows("C01", [(w, 720) for w in (0, 1, 2, 3)] + [(w, 840) for w in (0, 1, 2, 3)], typ="Lunch Visit")
+    out = _learn_weeks(client, 10, rows)
+    assert _visits(out, "api-C01") == []
+    assert len([o for o in out["one_offs"] if o["client_id"] == "api-C01"]) == 8
+    assert not [f for f in out["flags"] if f.get("change") == "variation"]
+
+
+def test_varying_times_with_too_few_weeks_even_combined_are_not_added(client):
+    out = _learn_weeks(client, 25, _timed_rows("C01", [(10, 1155), (24, 1260)]))
+    assert _visits(out, "api-C01") == []
+    assert len([o for o in out["one_offs"] if o["client_id"] == "api-C01"]) == 2
+    assert not [f for f in out["flags"] if f.get("change") == "variation"]
+
+
+def test_a_day_with_a_qualifying_slot_is_unchanged_by_the_fallback(client):
+    # 20:00 in 20 of 25 weeks (weekly); one stray 19:00 booking in a recent week
+    ws = [(w, 1200) for w in range(5, 25)] + [(2, 1140)]
+    out = _learn_weeks(client, 25, _timed_rows("C01", ws))
+    v = _visits(out, "api-C01")
+    assert len(v) == 1 and v[0]["start"] == "20:00" and v[0]["repeat"] == "weekly"
+    assert out["visit_rules"]["api-C01"][v[0]["id"]]["rule"] == "long-run"
+    assert not [f for f in out["flags"] if f.get("change") == "variation"]
+    # the earlier stray time is treated as replaced by the later weekly one (existing behaviour): no one-off
+    assert [o for o in out["one_offs"] if o["client_id"] == "api-C01"] == []

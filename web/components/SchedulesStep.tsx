@@ -3,13 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSample, learnSchedules } from "@/lib/api";
 import { clientNamesFromCsv, resolveClientNames, summariseBookings, type BookingsInfo, type ClientNameEvidence } from "@/lib/csv";
-import { CLASH_GAP_MIN, DAY_SHORT, blankVisit, clashStillOpen, emptySchedule, endTime, fromMin, lengthText, mergeObservedStartTimes, mergeSameVisits, mondayOf, newVisitId, nextFortnightDates, planClashFixes, restoreCandidates, PREVIOUS_TIME_REASON, shiftedStartTimes, switchedWeek, timeConflicts, toMin, totalVisitsPerWeek, visitsOnDay, type ClashFix, type ProposedTime, type RestoreCandidate } from "@/lib/schedules";
+import { CLASH_GAP_MIN, DAY_SHORT, blankVisit, clashStillOpen, emptySchedule, endTime, fromMin, lengthText, mergeObservedStartTimes, mergeSameVisits, mondayOf, newVisitId, nextFortnightDates, planClashFixes, travelAllowance, restoreCandidates, PREVIOUS_TIME_REASON, shiftedStartTimes, switchedWeek, timeConflicts, toMin, totalVisitsPerWeek, visitsOnDay, type ClashFix, type ProposedTime, type RestoreCandidate } from "@/lib/schedules";
 import { niceDate } from "@/lib/time";
-import { DAYS, DAY_LABELS, type CarerLink, type ClientSchedule, type DayKey, type ObservedStartTime, type ScheduleFlag, type ScheduleVisit } from "@/lib/types";
+import { DAYS, DAY_LABELS, type CarerLink, type ClientSchedule, type DayKey, type LearnedTimes, type ObservedStartTime, type ScheduleFlag, type ScheduleVisit } from "@/lib/types";
 import { useApp } from "./AppProvider";
 import { ScheduleSuggestionsPanel } from "./ScheduleSuggestions";
 import { IconAdd, IconClose, IconCheck, IconDelete, IconDemo, IconDoubleUp, IconChanged, IconRefresh, IconSearch, IconUpload, IconWarning } from "./icons";
 import { TYPES, typeKey, typeStyle } from "./rosterShared";
+import { VisitTimesPreview } from "./VisitTimesPreview";
 import { Avatar, Badge, Button, Notice, PageHeader, Section, Segmented, inputCls } from "./ui";
 
 const BOOKING_TYPES = ["Morning Visit", "Medication Call", "Lunch Visit", "Tea Visit", "Bed Visit", "Night Check"];
@@ -225,10 +226,11 @@ interface TimeCheckCtx {
   schedules: Record<string, ClientSchedule | undefined>;
   links?: CarerLink[]; // undefined: the service is older and sends no carer links
   nameOf: (id: string | undefined) => string;
+  learned?: LearnedTimes; // real travel between clients, learned from visit times
 }
 
 function TimeCheck({ ctx, proposed, others, hide }: { ctx: TimeCheckCtx; proposed: ProposedTime; others?: ProposedTime[]; hide?: { clientId?: string; visitId?: string } }) {
-  const found = timeConflicts({ proposed, schedules: ctx.schedules, links: ctx.links, others }).filter((c) => !(hide && c.clientId === hide.clientId && c.visit.id === hide.visitId)); // visit ids are only unique within one client
+  const found = timeConflicts({ proposed, schedules: ctx.schedules, links: ctx.links, others, learned: ctx.learned }).filter((c) => !(hide && c.clientId === hide.clientId && c.visit.id === hide.visitId)); // visit ids are only unique within one client
   const start = toMin(proposed.start);
   const lines = found.map((c, i) => {
     const v = c.visit;
@@ -238,7 +240,7 @@ function TimeCheck({ ctx, proposed, others, hide }: { ctx: TimeCheckCtx; propose
     const evidence = `same carer on ${c.sharedDates} ${DAY_LABELS[proposed.day]}s`;
     if (c.gapMin == null) return <li key={i}>Would overlap {name}&apos;s {what} by {c.overlapMin} min ({evidence})</li>;
     const after = start >= toMin(v.start);
-    return <li key={i}>Only {c.gapMin} min {after ? "after" : "before"} {name}&apos;s {what} (about {c.neededMin} min needed; {evidence})</li>;
+    return <li key={i}>Only {c.gapMin} min {after ? "after" : "before"} {name}&apos;s {what} (about {c.neededMin} min needed, {c.neededSource}; {evidence})</li>;
   });
   return (
     <div className="mt-2 text-xs" aria-live="polite">
@@ -260,7 +262,13 @@ function ClashSection({ item, first, onApply, check }: { item: ClashItem; first:
   const a = spanOf(oS, oE);
   const b = spanOf(rS, rE);
   const hasDistance = f.travel_min_car != null;
-  const gapNeeded = f.travel_min_car != null ? Math.max(5, f.travel_min_car) : CLASH_GAP_MIN;
+  // The allowance depends on which visit comes first (learned travel is directional).
+  const ownId = item.ownClientId;
+  const otherId = item.otherClientId ?? f.related_client_id ?? "";
+  const tripFor = (firstId: string, nextId: string) => travelAllowance(firstId, nextId, f, check.learned);
+  const ownFirst = !("error" in a) && !("error" in b) ? a.s <= b.s : true;
+  const trip = ownFirst ? tripFor(ownId, otherId) : tripFor(otherId, ownId);
+  const gapNeeded = trip.minutes;
 
   // Quick fills keep each row's current length and leave the allowance between the visits.
   const fills: { key: string; label: string; apply: () => void }[] = [];
@@ -268,7 +276,11 @@ function ClashSection({ item, first, onApply, check }: { item: ClashItem; first:
     const place = (side: "this" | "other", dir: "later" | "earlier") => {
       const mover = side === "this" ? a : b;
       const fixed = side === "this" ? b : a;
-      const start = dir === "later" ? fixed.e + gapNeeded : fixed.s - gapNeeded - mover.len;
+      // later: the other visit comes first, then the mover; earlier: the mover comes first.
+      const moverId = side === "this" ? ownId : otherId;
+      const fixedId = side === "this" ? otherId : ownId;
+      const need = dir === "later" ? tripFor(fixedId, moverId).minutes : tripFor(moverId, fixedId).minutes;
+      const start = dir === "later" ? fixed.e + need : fixed.s - need - mover.len;
       const end = start + mover.len;
       if (start < 0 || end > 1439) return;
       const name = side === "this" ? "This visit" : item.otherName;
@@ -296,8 +308,8 @@ function ClashSection({ item, first, onApply, check }: { item: ClashItem; first:
     else {
       const gap = Math.max(a.s, b.s) - (a.s < b.s ? a.e : b.e);
       status = gap < gapNeeded
-        ? { text: `Clear, but only ${gap} min between the visits – about ${gapNeeded} min needed`, tone: "warn" }
-        : { text: `Clear: ${gap} min between the visits (about ${gapNeeded} min needed)`, tone: "ok" };
+        ? { text: `Clear, but only ${gap} min between the visits – about ${gapNeeded} min needed (${trip.label})`, tone: "warn" }
+        : { text: `Clear: ${gap} min between the visits (about ${gapNeeded} min needed, ${trip.label})`, tone: "ok" };
     }
   }
 
@@ -313,6 +325,7 @@ function ClashSection({ item, first, onApply, check }: { item: ClashItem; first:
         Overlap {f.overlap_min} min{f.shared_dates != null ? ` · same carer on ${f.shared_dates} dates in the bookings` : ""}
       </p>
       <p className="mb-2 text-xs text-muted">
+        {trip.source === "learned" && `Travel between these clients: ${trip.minutes} min, ${trip.label}. `}
         {hasDistance
           ? `About ${f.distance_km} km apart (straight line) · roughly ${f.travel_min_car} min by car${f.travel_min_foot != null ? `, ${f.travel_min_foot} min on foot` : ""}`
           : `Distance unknown – no location for one of the clients; assuming ${CLASH_GAP_MIN} minutes to get between them.`}
@@ -365,6 +378,7 @@ function ClashDialog({ items, onApply, onClose, check }: {
           <ClashSection key={`${it.flag.related_client_id}-${i}`} item={it} first={i === 0} onApply={onApply} check={check} />
         ))}
         <p className="mt-4 text-xs text-muted">
+          {check.learned?.pair_travel?.length ? "Where the carers' own visit times show the trip between two clients, that is used (at least 3 minutes). " : ""}
           {items.length > 0 && items.every((it) => it.flag.travel_min_car != null)
             ? "Travel times are rough estimates from the clients' locations (not road routing), with at least 5 minutes allowed. "
             : `Where a distance is unknown, ${CLASH_GAP_MIN} minutes is assumed to get between the two clients. `}
@@ -570,12 +584,14 @@ function FilePicker({
   title,
   hint,
   multiple,
+  accept = ".csv,text/csv",
   onFiles,
 }: {
   id: string;
   title: string;
   hint: string;
   multiple?: boolean;
+  accept?: string;
   onFiles: (f: File[]) => void;
 }) {
   const [over, setOver] = useState(false);
@@ -603,7 +619,7 @@ function FilePicker({
         ref={input}
         id={id}
         type="file"
-        accept=".csv,text/csv"
+        accept={accept}
         multiple={multiple}
         className="sr-only"
         onChange={(e) => {
@@ -967,6 +983,8 @@ export function SchedulesStep() {
   const { settings, setSettings, learned, setLearned } = app;
   const [picked, setPicked] = useState<Picked[]>([]);
   const { clientList, setClientList } = app;
+  const [visitFiles, setVisitFiles] = useState<File[]>([]); // CareLineLive visit times reports (.xlsx)
+  const [timesDecision, setTimesDecision] = useState<"applied" | "dismissed" | null>(null);
   const nameFiles = useMemo(() => [...new Set([clientList, app.bookings, ...picked.map((p) => p.file)].filter((file): file is File => file !== null))], [clientList, app.bookings, picked]);
   const [fileNames, setFileNames] = useState<{ files: File[]; evidence: ClientNameEvidence[] } | null>(null);
   useEffect(() => {
@@ -1061,14 +1079,14 @@ export function SchedulesStep() {
       : `Seen on ${e.weeks_seen} of ${e.weeks_expected} expected weeks – too few weeks to be sure, check which week this falls on`;
   };
   const hasWeeksToCheck = (id: string) => (schedules[id]?.visits ?? []).some((v) => !!weeksNoteFor(id, v));
-  const timeCheck: TimeCheckCtx = { schedules, links: learned?.carer_links, nameOf };
+  const timeCheck: TimeCheckCtx = { schedules, links: learned?.carer_links, nameOf, learned: settings.learned_times };
   const fixesAll = useMemo(
     () => planClashFixes({
       flags: [...openFlagsBy.values()].flat().filter((f) => f.kind === "shared_carer_overlap"),
-      schedules, links: learned?.carer_links, clients, timeStep: settings.agency.time_step_minutes,
+      schedules, links: learned?.carer_links, clients, timeStep: settings.agency.time_step_minutes, learned: settings.learned_times,
       nameOf: (id) => names.get(id) ?? clients.find((x) => x.id === id)?.ref ?? "the other client",
     }),
-    [openFlagsBy, schedules, learned, clients, names, settings.agency.time_step_minutes],
+    [openFlagsBy, schedules, learned, clients, names, settings.agency.time_step_minutes, settings.learned_times],
   );
   // Visit-days that carry a suggested time (saved in the settings file, so Undo works any time).
   const suggestedDays = Object.entries(schedules).flatMap(([clientId, sch]) =>
@@ -1164,7 +1182,7 @@ export function SchedulesStep() {
   function applyFixes(picked: ClashFix[]) {
     applyVisitEdits(picked.map((f) => ({
       clientId: f.move.clientId, visitId: f.move.visitId, day: f.day, start: f.move.from, duration_min: f.move.duration_min,
-      suggestion: { start: f.move.to, reason: `Shared-carer clash with another client's ${f.keep.booking_type} on ${DAY_LABELS[f.day]}` },
+      suggestion: { start: f.move.to, reason: `Shared-carer clash with another client's ${f.keep.booking_type} on ${DAY_LABELS[f.day]} — ${f.allowanceMin} min between them, ${f.allowanceSource}` },
     })));
     setFixesOpen(false);
   }
@@ -1218,8 +1236,9 @@ export function SchedulesStep() {
     setBusy(true);
     setError(null);
     try {
-      const res = await learnSchedules({ bookings: picked.map((p) => p.file), clientList: clientList ?? undefined, settings });
+      const res = await learnSchedules({ bookings: picked.map((p) => p.file), clientList: clientList ?? undefined, settings, visitTimes: visitFiles });
       setLearned(res);
+      setTimesDecision(null);
       setSettings((st) => {
         const next = { ...st.client_schedules };
         for (const [id, s] of Object.entries(res.schedules)) {
@@ -1361,7 +1380,21 @@ export function SchedulesStep() {
         <div className="grid gap-3 md:grid-cols-2">
           <FilePicker id="learn-bookings" title="Bookings CSVs" hint="Several past weeks, from Reports > Bookings (one file per week)." multiple onFiles={(f) => void addFiles(f)} />
           <FilePicker id="learn-clients" title="Client list CSV (optional)" hint="From CareLineLive. Adds client names for this session and helps spot changed schedules and suspended clients." onFiles={(f) => setClientList(f[0])} />
+          <FilePicker id="learn-visit-times" title="Visit times reports (optional)" hint="From CareLineLive, Reports > Visit Times (.xlsx), for the same weeks. Learns real travel times, visits that run over and how punctual arrivals are. Nothing is applied until you say so." multiple accept=".xlsx" onFiles={(f) => setVisitFiles((l) => [...l, ...f])} />
         </div>
+        {visitFiles.length > 0 && (
+          <ul className="mt-3 space-y-1.5">
+            {visitFiles.map((f, i) => (
+              <li key={`${f.name}-${i}`} className="flex items-center gap-3 rounded-lg bg-hover px-3 py-2 text-sm">
+                <span className="min-w-0 flex-1 truncate font-semibold">{f.name}</span>
+                <span className="text-muted">Visit times</span>
+                <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setVisitFiles((l) => l.filter((_, j) => j !== i))} className="rounded-md p-1 text-muted hover:bg-surface">
+                  <IconClose aria-hidden className="h-4 w-4" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         {(picked.length > 0 || clientList) && (
           <div className="mt-4">
             {picked.length > 0 && (
@@ -1418,6 +1451,17 @@ export function SchedulesStep() {
               {error}
             </Notice>
           </div>
+        )}
+        {learned?.learned_times && timesDecision !== "dismissed" && (
+          <VisitTimesPreview
+            result={learned}
+            applied={timesDecision === "applied"}
+            onApply={(lt) => {
+              setSettings((st) => ({ ...st, learned_times: lt }));
+              setTimesDecision("applied");
+            }}
+            onDismiss={() => setTimesDecision("dismissed")}
+          />
         )}
       </Section>
 

@@ -323,13 +323,13 @@ def test_entry_sheets(client, two_runs):
     assert keys == sorted(keys)
     assert all(r[11] == "" and r[5].isdigit() for r in body)
     changed = sum(1 for v in visits if v["assigned"] and set(v["assigned"]) != set(v["current_assigned"]))
-    assert changed > 0 and sum(1 for r in body if r[10] == "Change") == changed
+    assert changed > 0 and sum(1 for r in body if r[10].split("; ")[0] == "Change") == changed
     assert all(r[10] == "" for r in body if r[9] == "No carer found")
     # ---- by carer: one row per carer per visit, a carer's day is one block
     rows = csv_download(client, imp_id, "entry-by-carer.csv")
     assert rows[0] == ["Carer"] + cols
     body = rows[1:]
-    assert len(body) == sum(max(1, len(v["assigned"])) for v in visits)
+    assert len(body) == sum(max(1, len(v["assigned"]), v["carers_needed"]) for v in visits)  # + one per missing carer
     keys = [(0 if r[0] == "Unallocated" else 1, r[0].lower(), _key_date(r[3]), r[4]) for r in body]
     assert keys == sorted(keys)
     assert all(r[0] in r[10] for r in body if r[0] != "Unallocated")
@@ -344,8 +344,8 @@ def test_exports(client, two_runs):
     rows = csv_download(client, new_id, "allocation.csv")
     assert rows[0] == ALLOC_COLS
     body = rows[1:]
-    expected = sum(max(1, len(v["assigned"])) for rep in new_res["teams"].values() for v in rep["visits"])
-    assert len(body) == expected  # one row per carer per booking, plus one per unallocated booking
+    expected = sum(max(1, len(v["assigned"]), v["carers_needed"]) for rep in new_res["teams"].values() for v in rep["visits"])
+    assert len(body) == expected  # one row per carer per booking, plus one per missing carer
     assert all(re.fullmatch(r"\d\d/\d\d/\d{4}", r[1]) and re.fullmatch(r"\d\d:\d\d", r[3]) for r in body)
     assert {r[0] for r in body} <= {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
     assert all(r[11] == "" for r in body)  # Done is blank, for ticking
@@ -353,7 +353,7 @@ def test_exports(client, two_runs):
     keys = [(_key_date(r[1]), 0 if r[2] == "Unallocated" else 1, r[2].lower(), r[3]) for r in body]
     assert keys == sorted(keys)
     un = [r for r in body if r[2] == "Unallocated"]
-    assert un and all(r[10] and r[9] == "" for r in un)  # the reason is in "Compared with current"
+    assert un and all(r[10] and (r[9] == "" or "Needs" in r[10]) for r in un)  # the reason is in "Compared with current"
     assert {r[10].split(" from")[0] for r in body if r[2] != "Unallocated"} <= {"No change", "Changed", "Was unallocated"}
     assert any(r[9] for r in body)  # a double-up names the other carer
     # a name in the export is a display name ("Surname, I"), not the full client name

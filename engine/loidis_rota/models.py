@@ -90,6 +90,15 @@ class Visit:
     kind: str = "care"  # "care" or "sleep_in"
     # carers on this visit in the coordinator's current rota (improve mode); empty = unallocated
     current_carers: list[str] = field(default_factory=list)
+    # minutes the carer's next visit is kept clear after this one (a learned typical overrun). Routing
+    # time only: the visit's reported duration and end stay as booked. 0 = none.
+    buffer_after: int = 0
+    # extra minutes added to car travel INTO this visit (a learned slow period such as the morning
+    # peak); counted as travel time (time and cost). 0 = none.
+    travel_extra: int = 0
+    # the most minutes the start may be AFTER the booked start; None = `window` (symmetric). 0 =
+    # never late (morning, tea and bed calls): it may still start earlier, up to `window` minutes.
+    late_window: int | None = None
 
     @property
     def earliest(self) -> int:
@@ -97,7 +106,11 @@ class Visit:
 
     @property
     def latest(self) -> int:
-        return self.start + self.window
+        return self.start + (self.window if self.late_window is None else min(self.window, self.late_window))
+
+    @property
+    def may_be_late(self) -> bool:
+        return self.latest > self.start
 
 
 @dataclass

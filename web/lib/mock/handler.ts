@@ -12,6 +12,7 @@ import { runMock, sampleBookingRows } from "./engine";
 import { allocationCsvRows, buildWorksheet, changesCsvRows, notesCsvRows } from "../worksheet";
 import { mockPreflight } from "./preflight";
 import { mockSuggestions } from "./suggestions";
+import { mockQuality } from "./quality";
 
 interface StoredRun {
   created: number;
@@ -173,6 +174,14 @@ export async function handleMock(req: Request, path: string[]): Promise<Response
       },
     };
     return json(result);
+  }
+
+  if (a === "quality" && b === "visit-times" && method === "POST") {
+    const form = await req.formData().catch(() => null);
+    if (!form) return json({ error: "Expected a multipart form." }, 400);
+    const reports = form.getAll("visit_times").filter((f): f is File => f instanceof File && f.size > 0);
+    if (!reports.length) return json({ error: "The visit_times file is required." }, 400);
+    return json(mockQuality(form.get("bookings") instanceof File));
   }
 
   if (a === "runs" && b === "preflight" && method === "POST") {

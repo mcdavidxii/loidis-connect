@@ -8,8 +8,8 @@ from loidis_service.result import (ExportFilter, allocation_csv, changes_csv, en
                                    notes_csv, parse_export_filter)
 
 
-def visit(vid, client, day, assigned, current, start=540, preferred=540):
-    return {"id": vid, "booking_id": f"B{vid}", "client_id": client, "day": day, "preferred_start": preferred,
+def visit(vid, client, day, assigned, current, start=540, preferred=540, need=1):
+    return {"id": vid, "carers_needed": need, "booking_id": f"B{vid}", "client_id": client, "day": day, "preferred_start": preferred,
             "duration": 30, "booking_type": "Morning", "assigned": assigned, "current_assigned": current,
             "start": start if assigned else None, "unfilled_reason": None}
 
@@ -101,6 +101,55 @@ def test_filtered_csvs_hold_only_the_selection():
     assert len(list(csv.reader(io.StringIO(allocation_csv(sel))))) == 2
 
 
+# --------------------------------------------------------------------------- unfilled double-ups
+def _csv(text):
+    return list(csv.reader(io.StringIO(text)))[1:]
+
+
+def doubleup_result(assigned, need=2, reason=None):
+    v = visit(9, "c1", 0, assigned, [], need=need)
+    v["unfilled_reason"] = reason
+    rep = {"week_start": "2026-11-16", "clients": [{"id": "c1", "ref": "c1", "display_name": "Client c1"}],
+           "carers": [{"id": "k1", "name": "Carer k1"}, {"id": "k2", "name": "Carer k2"}], "visits": [v]}
+    return {"mode": "improve", "arrival_tolerance_minutes": 5, "teams": {"North": rep}, "changes": [],
+            "time_notes": []}
+
+
+def test_unfilled_double_up_shows_two_unallocated_rows():
+    res = doubleup_result([], reason="No one free")
+    rows = _csv(allocation_csv(res))
+    assert [r[2] for r in rows] == ["Unallocated", "Unallocated"]
+    assert all(r[9] == "" and r[10] == "Needs 2 carers, 0 found. No one free" for r in rows)
+    (row,) = _csv(entry_csv(res, "client"))
+    assert row[9] == "No carer found; No carer found" and row[10] == "Needs 2 carers, 0 found"
+    rows = _csv(entry_csv(res, "carer"))
+    assert [r[0] for r in rows] == ["Unallocated", "Unallocated"]
+    assert all(r[11] == "Needs 2 carers, 0 found" for r in rows)
+
+
+def test_part_filled_double_up_shows_the_missing_carer():
+    res = doubleup_result(["k1"])
+    rows = _csv(allocation_csv(res))
+    assert [r[2] for r in rows] == ["Unallocated", "Carer k1"] or [r[2] for r in rows] == ["Carer k1", "Unallocated"]
+    found = next(r for r in rows if r[2] == "Carer k1")
+    gap = next(r for r in rows if r[2] == "Unallocated")
+    assert found[10] == "Was unallocated; needs 2 carers, 1 found"
+    assert gap[9] == "Carer k1" and gap[10] == "Needs 2 carers, 1 found. No carer found"
+    (row,) = _csv(entry_csv(res, "client"))
+    assert row[9] == "Carer k1; No carer found" and "Needs 2 carers, 1 found" in row[10]
+    assert sorted(r[0] for r in _csv(entry_csv(res, "carer"))) == ["Carer k1", "Unallocated"]
+
+
+def test_single_carer_unfilled_visit_is_unchanged():
+    res = doubleup_result([], need=1, reason="Nobody")
+    (row,) = _csv(allocation_csv(res))
+    assert row[2] == "Unallocated" and row[9] == "" and row[10] == "Nobody"
+    (row,) = _csv(entry_csv(res, "client"))
+    assert row[8] == "Unallocated" and row[9] == "No carer found" and row[10] == ""
+    (row,) = _csv(entry_csv(res, "carer"))
+    assert row[0] == "Unallocated" and row[10] == "No carer found" and row[11] == ""
+
+
 # --------------------------------------------------------------------------- over HTTP
 def rows_of(r):
     assert r.status_code == 200, r.text
@@ -122,7 +171,7 @@ def test_endpoints_take_the_options(client, two_runs):
     cid = res["teams"][team]["clients"][0]["id"]
     assert len(rows_of(client.get(f"{base}/allocation.csv", params={"clients": cid}))) >= 1
     only_changed = rows_of(client.get(f"{base}/entry-by-client.csv", params={"changes_only": "1"}))
-    assert 1 < len(only_changed) < len(full) and all(r[10] in ("Change", "") or "Arrives" in r[10] for r in only_changed[1:])
+    assert 1 < len(only_changed) < len(full) and all(r[10] in ("Change", "") or "Arrives" in r[10] or "Needs" in r[10] for r in only_changed[1:])
     # unknown values: today's output
     assert rows_of(client.get(f"{base}/changes.csv", params={"teams": "Nowhere"})) == rows_of(client.get(f"{base}/changes.csv"))
     assert len(rows_of(client.get(f"{base}/notes.csv", params={"days": "tue"}))) >= 1

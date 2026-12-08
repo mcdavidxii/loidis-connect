@@ -254,7 +254,8 @@ def _region_report(
                 "id": v["id"], "booking_id": None if meta.booking.generated else meta.booking.booking_id, "client_id": v["client_id"],
                 "day": v["day"], "preferred_start": v["preferred_start"], "window": v["window"],
                 "duration": v["duration"], "carers_needed": v["carers_needed"], "kind": v["kind"],
-                "booking_type": meta.booking.booking_type, "assigned": assigned, "start": v["start"],
+                "booking_type": meta.booking.booking_type, "call": meta.call, "never_late": meta.never_late,
+                "assigned": assigned, "start": v["start"],
                 "current_assigned": cur, "moved": moved, "locked": meta.locked,
                 "lock_reason": meta.lock_reason,
                 "unfilled_reason": reason,
@@ -539,6 +540,28 @@ def off_grid_notice(build: Build, weeks: dict[str, list[DayResult]]) -> dict | N
     }
 
 
+def never_late_notice(build: Build, weeks: dict[str, list[DayResult]]) -> dict | None:
+    """One notice counting the morning, tea and bed visits planned never-late, by call, and how many
+    of them ended unfilled (counts only)."""
+    counts = {"morning": 0, "tea": 0, "bed": 0}
+    unfilled = 0
+    for rb in build.regions:
+        left = {vid for day in weeks[rb.name] for vid in day.unfilled}
+        for vid, meta in rb.visit_meta.items():
+            if meta.never_late and meta.call in counts:
+                counts[meta.call] += 1
+                unfilled += vid in left
+    total = sum(counts.values())
+    if not total:
+        return None
+    parts = ", ".join(f"{n} {name}" for name, n in counts.items() if n)
+    text = (f"Morning, tea and bed visits are never late: {total} visit{'' if total == 1 else 's'} "
+            f"({parts}) may start earlier than booked but not later.")
+    if unfilled:
+        text += f" {unfilled} of them could not be covered."
+    return {"code": "never_late_calls", "message": text}
+
+
 OVER_48_MINUTES = 48 * 60
 
 
@@ -696,6 +719,9 @@ def build_result(
         })
     notices = list(build.notices)
     notice = off_grid_notice(build, weeks)
+    if notice:
+        notices.append(notice)
+    notice = never_late_notice(build, weeks)
     if notice:
         notices.append(notice)
     result = {
@@ -892,11 +918,19 @@ def allocation_csv(result: dict) -> str:
             cur = [names.get(k, k) for k in v["current_assigned"]]
             base = [_day(iso), _uk(iso)]
             tail = [clients.get(v["client_id"], ""), v["booking_type"], v["booking_id"] or NOT_GENERATED]
-            if not v["assigned"]:
-                rows.append((iso, 0, "", booked, base + ["Unallocated", clock(booked), clock(booked + v["duration"]), ""]
-                             + tail + ["", v["unfilled_reason"] or "No carer found", ""]))
-                continue
+            need = v["carers_needed"]
             assigned = [names.get(k, k) for k in v["assigned"]]
+            missing = max(0, need - len(assigned))
+            short = f"Needs {need} carers, {len(assigned)} found"
+            if not v["assigned"]:
+                reason = v["unfilled_reason"] or "No carer found"
+                if need >= 2:
+                    reason = short + ". " + reason
+                for _ in range(max(1, missing)):
+                    rows.append((iso, 0, "", booked, base + ["Unallocated", clock(booked),
+                                                             clock(booked + v["duration"]), ""]
+                                 + tail + ["", reason, ""]))
+                continue
             if not v["current_assigned"]:
                 compared = "Was unallocated"
             elif set(v["assigned"]) == set(v["current_assigned"]):
@@ -906,10 +940,20 @@ def allocation_csv(result: dict) -> str:
             new_start = clock(planned) if planned != booked else ""
             if v.get("late_minutes"):
                 compared += f"; arrives {v['late_minutes']} min late"
+            if missing and need >= 2:
+                compared_found = compared + "; " + short[0].lower() + short[1:]
+            else:
+                compared_found = compared
             for k in assigned:
                 other = "; ".join(x for x in assigned if x != k)
                 rows.append((iso, 1, k.lower(), booked, base + [k, clock(booked), clock(booked + v["duration"]),
-                                                                new_start] + tail + [other, compared, ""]))
+                                                                new_start] + tail + [other, compared_found, ""]))
+            if missing and need >= 2:
+                for _ in range(missing):
+                    rows.append((iso, 0, "", booked, base + ["Unallocated", clock(booked),
+                                                             clock(booked + v["duration"]), ""]
+                                 + tail + ["; ".join(assigned), short + ". " + (v["unfilled_reason"] or "No carer found"),
+                                           ""]))
     rows.sort(key=lambda r: r[:4])
     return to_csv([ALLOCATION_COLUMNS] + [r[4] for r in rows])
 
@@ -942,16 +986,21 @@ def entry_csv(result: dict, view: str) -> str:
             new_start = clock(v["start"]) if v["assigned"] and v["start"] != booked and not late else ""
             change = ("Change" if changed else "") + ("; " if changed and late else "") + (
                 f"Arrives {late} min late" if late else "")
+            need = v["carers_needed"]
+            missing = max(0, need - len(assigned))
+            if need >= 2 and missing:
+                short = f"Needs {need} carers, {len(assigned)} found"
+                change = change + "; " + short if change else short
             cells = [client, _day(iso), _uk(iso), clock(booked), new_start, v["duration"], v["booking_type"],
                      v["booking_id"] or NOT_GENERATED, "; ".join(cur) or "Unallocated",
-                     "; ".join(assigned) or "No carer found", change, ""]
+                     "; ".join(assigned + ["No carer found"] * missing) or "No carer found", change, ""]
             if view == "client":
                 rows.append((client.lower(), iso, booked, v["booking_id"] or "", cells))
-            elif assigned:
+            else:
                 for k in assigned:
                     rows.append((1, k.lower(), iso, booked, v["booking_id"] or "", [k] + cells))
-            else:
-                rows.append((0, "", iso, booked, v["booking_id"] or "", ["Unallocated"] + cells))
+                for _ in range(missing if assigned or missing else 1):
+                    rows.append((0, "", iso, booked, v["booking_id"] or "", ["Unallocated"] + cells))
     rows.sort(key=lambda r: r[:-1])
     if view == "client":
         return to_csv([ENTRY_COLUMNS] + [r[-1] for r in rows])

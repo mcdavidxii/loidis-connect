@@ -57,9 +57,21 @@ export interface AgencySettings {
   search_seconds_per_day: number;
   change_cost_pence: number;
   arrival_tolerance_minutes: number;
-  // A back-to-back visit may start up to this many minutes after its booked start (0, 5, 10 or 15; default 10),
+  // A back-to-back visit may start up to this many minutes after its booked start (0, 5, 10 or 15; default 15),
   // costed below moving it; never for time-critical visits. Every late arrival is listed on the plan.
   late_arrival_minutes?: number;
+  // Morning, tea and bed visits are never late (default true): they may start up to `never_late_early_minutes` early
+  // (0 to 60, steps of 5; default 15) instead. Lunch and other visits keep the late arrival allowance.
+  never_late_calls?: boolean;
+  never_late_early_minutes?: number;
+  // Used only when the booking type does not say which call it is: [start, end) as HH:MM.
+  call_time_bands?: { morning: [string, string]; tea: [string, string]; bed: [string, string] };
+  // Booking-type words naming each call ("other" = a different kind of visit); edited in the settings file only.
+  call_booking_type_words?: { morning: string[]; tea: string[]; bed: string[]; other: string[] };
+  // Pence per minute a late arrival costs (0 up to the move cost); keep it below the move cost so a late arrival beats a new time.
+  late_cost_pence_per_min?: number;
+  // Use the learned travel, slow-period and overrun figures (settings.learned_times) when there are any.
+  use_learned_times?: boolean;
   // A moved visit starts on a multiple of this many minutes (1, 5, 10, 15 or 30); booked times stay as booked.
   time_step_minutes: number;
   // "preferred" (default): a carer may be planned on any day except leave and outside contract dates, at
@@ -120,6 +132,41 @@ export interface SettingsFile {
   clients: SettingsClient[];
   carer_name_matches: CarerNameMatch[];
   client_schedules: Record<string, ClientSchedule>; // by client id
+  learned_times?: LearnedTimes; // figures learned from visit times reports; absent until the coordinator applies them
+}
+
+// Learned from CareLineLive visit times reports. Keyed by client ID: no names, no carer IDs.
+// Booked visit lengths are never shortened (overruns are never negative).
+export interface LearnedTimes {
+  source_weeks: string[]; // Mondays covered
+  updated_at: string;
+  pair_travel: { from: string; to: string; minutes: number; n: number }[]; // door to door, between two clients
+  peak_extra: { team: string | null; from: string; to: string; minutes: number; n: number }[]; // extra minutes in slow periods
+  overruns: { client_id: string; booking_type: string; minutes: number; n: number }[]; // buffer after visits that run over
+  punctuality: {
+    n: number;
+    median: number;
+    p90: number;
+    within_5: number; // shares 0-1
+    within_10: number;
+    within_15: number;
+    by_window: { from: string; to: string; n: number; median: number; within_15: number }[];
+    back_to_back?: { n: number; median: number; p90: number; within_5: number; within_10: number; within_15: number; basis: "back_to_back" | "all" };
+    suggested_allowance?: number; // 5, 10 or 15: a suggestion only
+  };
+  peak_extra_basis?: "travel_estimate" | "lateness_back_to_back";
+}
+
+// Counts only, from POST /schedules/learn when visit times reports were uploaded.
+export interface VisitTimesInfo {
+  rows: number;
+  matched: number;
+  unmatched: number;
+  weeks: number;
+  missed: number;
+  cancelled?: number;
+  pairs_learned: number;
+  overruns_learned: number;
 }
 
 export interface OneOffVisit {
@@ -195,9 +242,10 @@ export interface VisitEvidence {
   weeks_expected: number;
 }
 
-// Which rule qualified a learned visit: "recent" = only the last-4-weeks rule (new in the last 4 weeks).
+// Which rule qualified a learned visit: "recent" = only the last-4-weeks rule (new in the last 4 weeks);
+// "varying_time" = same visit booked at varying times, combined into one weekly visit.
 export interface VisitRule {
-  rule: "recent" | "long-run";
+  rule: "recent" | "long-run" | "varying_time";
   recent_weeks_seen: number | null;
 }
 
@@ -227,6 +275,8 @@ export interface LearnResult {
   flags: ScheduleFlag[];
   carer_links?: CarerLink[]; // absent from an older service
   counts?: Record<string, number>;
+  learned_times?: LearnedTimes; // only when visit times reports were uploaded; a preview until applied
+  visit_times_info?: VisitTimesInfo;
 }
 
 // ---------- Report (engine report shape, simplified) ----------
@@ -581,4 +631,56 @@ export interface SyncResult {
     clients_not_in_settings: string[]; // client refs
     unmatched_booking_carers: string[]; // names as in the bookings CSV
   };
+}
+
+// POST /quality/visit-times: plan against actual from a CareLineLive visit times report.
+// Counts, percentages and minutes only. No client or carer names.
+export interface QualityPunctuality {
+  n: number;
+  median: number | null;
+  p90: number | null;
+  buckets: { key: string; label: string; n: number; pct: number | null }[];
+  up_to_5: number; // no more than N minutes late (early counts)
+  up_to_10: number;
+  up_to_15: number;
+  late_over_15: number;
+  early_over_5: number;
+  late_over_15_pct?: number | null;
+}
+export interface QualityGroup {
+  key: string;
+  visits: number;
+  with_arrival: number;
+  median: number | null;
+  p90: number | null;
+  up_to_15_pct: number | null;
+  late_over_15: number;
+  missed: number;
+  shortened: number;
+}
+export interface QualityVisit {
+  i: number; // row position in the report
+  date: string;
+  start: string;
+  team: string;
+  type: string;
+  punctuality: number | null;
+  duration_diff: number | null;
+  status: string | null;
+  back_to_back: boolean;
+  no_checkin: "second_carer" | "single" | null;
+}
+export interface QualityResult {
+  files: number;
+  period: { from: string; to: string };
+  counts: { rows: number; past: number; future: number; with_arrival: number; missed: number; no_checkin: number; no_checkin_second_carer: number; no_checkin_single: number };
+  punctuality: QualityPunctuality;
+  back_to_back: { back_to_back: QualityPunctuality; other: QualityPunctuality; gap_minutes: number };
+  duration: { n: number; forgotten_checkouts: number; median_diff: number | null; buckets: { key: string; label: string; n: number; pct: number | null }[]; excluded_over_minutes: number };
+  by_team: QualityGroup[];
+  by_day: QualityGroup[];
+  by_window: QualityGroup[];
+  by_type: QualityGroup[];
+  visits: QualityVisit[];
+  plan?: { visits_with_arrival: number; no_plan_found: number; same_carer: number; different_carer: number; plan_visits: number };
 }

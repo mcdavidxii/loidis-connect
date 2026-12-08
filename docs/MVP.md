@@ -88,7 +88,7 @@ also warns, before saving, if the new time overlaps the client's own other visit
 too little travel time before or after a visit of any client who has shared a carer with this one on that weekday
 (at least two dates in the bookings). These are warnings only; the coordinator can still save. The marker drops
 once the times no longer overlap. Loidis also works out a suggested fix for every clash (the visit that starts
-first keeps its time; the other starts after it ends plus the travel allowance, rounded to 5 minutes; a
+first keeps its time; the other starts after it ends plus the travel allowance (real travel learned from visit times if applied, else the location estimate), rounded to the time step; a
 time-critical visit is not moved, the other moves earlier instead). The coordinator reviews them in one list, where
 fixes that would cause another clash or move a visit by more than an hour start unticked, and applies the selected
 ones together (or all of them at once with Apply all). Moved visits are labelled "Adjusted" (also a Status filter) and the whole batch can be undone. Visits whose time changed during
@@ -206,6 +206,7 @@ explanation of each:
 | Move cost | 15p per minute | Discourages moving visits unless it saves travel |
 | Continuity weight | £10 per visit | Cost of sending a carer the client has not seen in 4 weeks |
 | Hours balance | Equal share within each team | Decision 2026-11-16 |
+| Morning, tea and bed visits are never late | On; may start up to 15 min early | The coordinator's rule: these visits never start after their booked time (they may start earlier on the time step). Lunch and other visits keep the late arrival allowance. The call is read from the booking type (morning, tea, bed words; lunch, respite, domestic care and waking nights are not calls); the booked start decides only when the type does not say, using times 06:00-11:30 morning, 15:00-18:45 tea, 19:00-22:00 bed (editable) |
 | Search time | 10 s per day (Quick); 30 s per day (Thorough) as an option | Longer can give a slightly better plan |
 | Change cost (Improve my rota only) | £10 per change | How much a change must save to be worth suggesting. Options on the Run screen: £3, £5, £10, £20 |
 | Arrival tolerance (Improve my rota only) | 15 min (placeholder: to confirm with the coordinator and Loidis's contracts; not a regulatory or contractual standard) | A visit that keeps its carer and moves by no more than this is a note, not a change to apply |

@@ -1,7 +1,7 @@
 // Helpers for client schedules (the weekly pattern kept in the settings file).
 
 import { addDays } from "./time";
-import { DAYS, type CarerLink, type ClientSchedule, type DayKey, type ObservedStartTime, type ScheduleFlag, type ScheduleVisit, type SettingsClient } from "./types";
+import { DAYS, type CarerLink, type ClientSchedule, type DayKey, type LearnedTimes, type ObservedStartTime, type ScheduleFlag, type ScheduleVisit, type SettingsClient } from "./types";
 
 // Relearning adds evidence without changing a person's confirmed choice of times.
 export function mergeObservedStartTimes(...sources: (ObservedStartTime[] | undefined)[]): ObservedStartTime[] {
@@ -124,6 +124,33 @@ export function totalVisitsPerWeek(s: ClientSchedule | undefined): number {
 // fixed allowance that the coordinator adjusts in the dialog.
 export const CLASH_GAP_MIN = 10;
 
+// Learned door-to-door figures below this are treated as bad logs.
+export const LEARNED_TRAVEL_FLOOR_MIN = 3;
+
+export interface TravelAllowance {
+  minutes: number;
+  source: "learned" | "estimated" | "assumed";
+  trips?: number; // learned only
+  label: string; // "learned from visit times (6 trips)" / "estimated" / "assumed"
+}
+
+// Minutes to allow between two visits of a shared carer, for the trip fromClientId (visit first) -> toClientId (next).
+// Preference: learned pair_travel (directional, floored at 3) > rough estimate from locations (at least 5) > CLASH_GAP_MIN.
+export function travelAllowance(
+  fromClientId: string,
+  toClientId: string,
+  flag: { travel_min_car?: number | null } | undefined,
+  learned?: Pick<LearnedTimes, "pair_travel">,
+): TravelAllowance {
+  const hit = learned?.pair_travel?.find((p) => p.from === fromClientId && p.to === toClientId && Number.isFinite(p.minutes));
+  if (hit) {
+    const minutes = Math.max(LEARNED_TRAVEL_FLOOR_MIN, Math.round(hit.minutes));
+    return { minutes, source: "learned", trips: hit.n, label: `learned from visit times (${hit.n} trip${hit.n === 1 ? "" : "s"})` };
+  }
+  if (flag?.travel_min_car != null) return { minutes: Math.max(5, flag.travel_min_car), source: "estimated", label: "estimated" };
+  return { minutes: CLASH_GAP_MIN, source: "assumed", label: "assumed" };
+}
+
 export const toMin = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 export const fromMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 
@@ -185,6 +212,7 @@ export interface TimeConflict {
   overlapMin?: number;
   gapMin?: number; // tight: minutes between the visits
   neededMin?: number;
+  neededSource?: string; // where neededMin comes from (see TravelAllowance.label)
   sharedDates?: number; // linked only
 }
 
@@ -202,8 +230,9 @@ export function timeConflicts(params: {
   schedules: Record<string, ClientSchedule | undefined>;
   links?: CarerLink[];
   others?: ProposedTime[];
+  learned?: Pick<LearnedTimes, "pair_travel">;
 }): TimeConflict[] {
-  const { proposed, schedules, links = [], others = [] } = params;
+  const { proposed, schedules, links = [], others = [], learned } = params;
   const edits = [proposed, ...others];
   const onDay = (clientId: string): ScheduleVisit[] =>
     visitsOnDay(schedules[clientId], proposed.day).map((v) => {
@@ -226,7 +255,6 @@ export function timeConflicts(params: {
     const other = link.client_id === proposed.clientId ? link.related_client_id
       : link.related_client_id === proposed.clientId ? link.client_id : null;
     if (!other || other === proposed.clientId) continue;
-    const needed = link.travel_min_car != null ? Math.max(5, link.travel_min_car) : CLASH_GAP_MIN;
     for (const v of onDay(other)) {
       if (!sameParity(edited, v)) continue;
       const vs = toMin(v.start);
@@ -237,7 +265,9 @@ export function timeConflicts(params: {
         continue;
       }
       const gap = Math.max(s, vs) - (s < vs ? e : ve);
-      if (gap < needed) out.push({ kind: "linked", clientId: other, visit: v, gapMin: gap, neededMin: needed, sharedDates: link.shared_dates });
+      // The visit that comes first -> the next one.
+      const trip = s < vs ? travelAllowance(proposed.clientId, other, link, learned) : travelAllowance(other, proposed.clientId, link, learned);
+      if (gap < trip.minutes) out.push({ kind: "linked", clientId: other, visit: v, gapMin: gap, neededMin: trip.minutes, neededSource: trip.label, sharedDates: link.shared_dates });
     }
   }
   return out;
@@ -251,6 +281,7 @@ export interface ClashFix {
   move: { clientId: string; visitId: string; from: string; to: string; duration_min: number; booking_type: string };
   keep: { clientId: string; booking_type: string; start: string; end: string };
   allowanceMin: number;
+  allowanceSource: string; // see TravelAllowance.label
   reason: string;
   warnings: string[];
   selectable: boolean;
@@ -285,8 +316,9 @@ export function planClashFixes(params: {
   clients: SettingsClient[];
   nameOf?: (id: string) => string;
   timeStep?: number; // minutes; the agency's time step (default 5)
+  learned?: Pick<LearnedTimes, "pair_travel">; // real travel between clients, learned from visit times
 }): ClashFix[] {
-  const { flags, schedules, links = [], clients } = params;
+  const { flags, schedules, links = [], clients, learned } = params;
   const step = Math.max(1, params.timeStep ?? 5);
   const nameOf = params.nameOf ?? ((id: string) => clients.find((c) => c.id === id)?.ref ?? "the other client");
   const critical = (clientId: string, type: string) => !!clients.find((c) => c.id === clientId)?.time_critical_booking_types?.includes(type);
@@ -294,7 +326,7 @@ export function planClashFixes(params: {
     start ? visitsOnDay(schedules[clientId], day).find((v) => v.start === start && (!type || v.booking_type === type)) : undefined;
 
   // Pair up the mirrored flags.
-  const pairs = new Map<string, { day: DayKey; a: FixVisit; b: FixVisit; allowance: number }>();
+  const pairs = new Map<string, { day: DayKey; a: FixVisit; b: FixVisit; flag: ScheduleFlag }>();
   for (const f of flags) {
     if (f.kind !== "shared_carer_overlap" || !f.day || !f.related_client_id) continue;
     const va = find(f.client_id, f.day, f.start, f.booking_type);
@@ -304,7 +336,7 @@ export function planClashFixes(params: {
     if (pairs.has(key)) continue;
     pairs.set(key, {
       day: f.day,
-      allowance: f.travel_min_car != null ? Math.max(5, f.travel_min_car) : CLASH_GAP_MIN,
+      flag: f,
       a: { clientId: f.client_id, visit: va, start: toMin(va.start), end: toMin(va.start) + va.duration_min },
       b: { clientId: f.related_client_id, visit: vb, start: toMin(vb.start), end: toMin(vb.start) + vb.duration_min },
     });
@@ -328,6 +360,8 @@ export function planClashFixes(params: {
     const aFirst = ea.start !== eb.start ? ea.start < eb.start : lenA !== lenB ? lenA > lenB : ea.clientId <= eb.clientId;
     const first = aFirst ? ea : eb;
     const second = aFirst ? eb : ea;
+    const trip = travelAllowance(first.clientId, second.clientId, p.flag, learned); // first visit -> next visit
+    const allowance = trip.minutes;
     const warnings: string[] = [];
     let selectable = true;
     const firstCrit = critical(first.clientId, first.visit.booking_type);
@@ -335,13 +369,13 @@ export function planClashFixes(params: {
     let mover = second;
     let keeper = first;
     // Round to the time step (default 5 minutes) in the safe direction (later up, earlier down), so the gap is never shorter.
-    let to = Math.ceil((first.end + p.allowance) / step) * step;
-    let reason = `starts after ${nameOf(first.clientId)}'s ${first.visit.booking_type} ends at ${fromMin(first.end)}, plus ${p.allowance} min to get there`;
+    let to = Math.ceil((first.end + allowance) / step) * step;
+    let reason = `starts after ${nameOf(first.clientId)}'s ${first.visit.booking_type} ends at ${fromMin(first.end)}, plus ${allowance} min to get there – ${trip.label}`;
     if (secondCrit) {
       mover = first;
       keeper = second;
-      to = Math.floor((second.start - p.allowance - first.visit.duration_min) / step) * step;
-      reason = `ends ${p.allowance} min before ${nameOf(second.clientId)}'s time-critical ${second.visit.booking_type}`;
+      to = Math.floor((second.start - allowance - first.visit.duration_min) / step) * step;
+      reason = `ends ${allowance} min before ${nameOf(second.clientId)}'s time-critical ${second.visit.booking_type} – ${trip.label}`;
     }
     if (secondCrit && firstCrit) {
       selectable = false;
@@ -360,7 +394,7 @@ export function planClashFixes(params: {
     if (selectable) {
       const proposed: ProposedTime = { clientId: mover.clientId, visitId: mover.visit.id, day: p.day, start: fromMin(to), duration_min: dur };
       if (Math.abs(to - mover.start) > 60) warnings.push(`Moves the visit by ${Math.abs(to - mover.start)} min`);
-      for (const c of timeConflicts({ proposed, schedules, links, others: moved })) {
+      for (const c of timeConflicts({ proposed, schedules, links, others: moved, learned })) {
         if (c.clientId === keeper.clientId && c.visit.id === keeper.visit.id) continue;
         const who = c.kind === "own" ? "their own" : `${nameOf(c.clientId)}'s`;
         const when = `${c.visit.booking_type} ${c.visit.start}–${endTime(c.visit.start, c.visit.duration_min)}`;
@@ -372,7 +406,7 @@ export function planClashFixes(params: {
       key, day: p.day,
       move: { clientId: mover.clientId, visitId: mover.visit.id, from: fromMin(mover.start), to: fromMin(to), duration_min: dur, booking_type: mover.visit.booking_type },
       keep: { clientId: keeper.clientId, booking_type: keeper.visit.booking_type, start: fromMin(keeper.start), end: fromMin(keeper.end) },
-      allowanceMin: p.allowance, reason, warnings, selectable,
+      allowanceMin: allowance, allowanceSource: trip.label, reason, warnings, selectable,
     });
   }
   return fixes;

@@ -155,13 +155,27 @@ export function buildWorksheet(result: RunResult): Worksheet {
       // A draft has no booking IDs yet: the id is empty and the screens say "not generated yet".
       const bookingId = v.booking_id ?? "";
       const base = { dayIdx: v.day, day: DAY_LABELS[DAYS[v.day]], date, client: refName.get(v.client_id) ?? v.client_id, bookingType: v.booking_type, bookingId };
+      const need = v.carers_needed;
+      const missing = Math.max(0, need - v.assigned.length);
+      const short = `Needs ${need} carers, ${v.assigned.length} found`;
+      // A double-up that is not fully staffed gets one unallocated row per missing carer, so nobody
+      // staffs it with one carer. Single-carer visits are unchanged.
+      const pushUnallocated = (count: number) => {
+        const reason = v.unfilled_reason ?? "";
+        for (let i = 0; i < count; i++) {
+          const k = i === 0 ? `${v.id}|un` : `${v.id}|un${i + 1}`;
+          const why = need >= 2 ? `${short}. ${reason || "No carer found"}` : reason;
+          unallocated.push({ key: k, dayIdx: v.day, day: base.day, date, time: hhmm(v.preferred_start), client: base.client, bookingType: v.booking_type, bookingId, reason: why });
+          allocation.push({ ...base, key: i === 0 ? `${v.id}|UNALLOCATED` : `${v.id}|UNALLOCATED${i + 1}`, carer: "UNALLOCATED", start: v.preferred_start, end: v.preferred_start + v.duration, newStart: null, doubleUpWith: names(v.assigned).join(" + "), compared: why, changed: v.current_assigned.length > 0, unallocated: true });
+        }
+      };
       if (v.assigned.length === 0) {
-        unallocated.push({ key: `${v.id}|un`, dayIdx: v.day, day: base.day, date, time: hhmm(v.preferred_start), client: base.client, bookingType: v.booking_type, bookingId, reason: v.unfilled_reason ?? "" });
-        allocation.push({ ...base, key: `${v.id}|UNALLOCATED`, carer: "UNALLOCATED", start: v.preferred_start, end: v.preferred_start + v.duration, newStart: null, doubleUpWith: "", compared: v.unfilled_reason ?? "", changed: v.current_assigned.length > 0, unallocated: true });
+        pushUnallocated(Math.max(1, missing));
         continue;
       }
       const start = v.start ?? v.preferred_start;
-      const compared = v.current_assigned.length === 0 ? "Was unallocated" : sameSet(v.assigned, v.current_assigned) ? "Same" : `Changed from ${names(v.current_assigned).join(" + ")}`;
+      const compared0 = v.current_assigned.length === 0 ? "Was unallocated" : sameSet(v.assigned, v.current_assigned) ? "Same" : `Changed from ${names(v.current_assigned).join(" + ")}`;
+      const compared = missing > 0 && need >= 2 ? `${compared0}; needs ${need} carers, ${v.assigned.length} found` : compared0;
       for (const id of v.assigned) {
         allocation.push({
           ...base,
@@ -176,6 +190,7 @@ export function buildWorksheet(result: RunResult): Worksheet {
           unallocated: false,
         });
       }
+      if (missing > 0 && need >= 2) pushUnallocated(missing);
     }
   }
   unallocated.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));

@@ -41,7 +41,8 @@ Live leave, travel and client requirements are checked in the actual run. No run
 for the preview. Carer hours are counted with the engine's own rule (`Problem.counted_minutes`, via
 `service/loidis_service/counting.py`): full booking length unless sleep-in counting is configured.
 
-**Access and audit (runs).** `POST /runs/preflight` (role permission `read_personal`),
+**Access and audit (runs).** `POST /runs/preflight`, `POST /schedules/learn` and `POST /sync` (role permission `read_personal`;
+the learn entry's counts are bookings, clients and visit_times rows),
 `POST /runs` and `DELETE /runs/{id}` (`run_engine`), `GET /runs/{id}` (`read_personal`) and the
 exports (`export_data`) go through `RunGuard` (`service/loidis_service/run_access.py`): a role check
 with `access.require`, then one audit entry per personal-data access (action, run ID, field names,
@@ -114,7 +115,12 @@ example `viewer/rota.json`). Teams are planned separately. Fields the web app re
   carers_needed, kind, booking_type, assigned[], start|null, unfilled_reason,
   unfilled_detail[]`, plus these additions: `current_assigned[]` (carer ids in the
   current rota), `moved` (carer(s) or time differ from the current rota), `locked`
-  (time-critical or locked by the coordinator) and `lock_reason`.
+  (time-critical or locked by the coordinator) and `lock_reason`; also `call` (`"morning"`, `"tea"`, `"bed"` or null)
+  and `never_late` (true when the visit may not start after its booked time).
+  The engine's own `Visit` has `late_window` (integer or null, default null): the most minutes the start may be
+  after `start`; null = `window` (symmetric, as before), 0 = never late. `latest = start + min(window, late_window)`;
+  `earliest` and `window` are unchanged (window 0 is still time-critical). It is in the Problem JSON; older JSON
+  without it loads as null.
 - `routes{ <carer id>: { <day>: [ { visit_id, client_id, start, end, travel_before,
   miles_before, shared_with[] } ] } }`.
 - `handoff_issues[]`: unresolved Improve my rota checks, each with `visit_ids`, `carer_id`
@@ -207,6 +213,14 @@ all weeks. Then:
 - else present in at least `RECENT_MIN` (3) of the **recent weeks** (the last `RECENT_WEEKS` = 4 Monday-weeks covered by
   the bookings supplied), even if new: **weekly**; or present in at least half of the weeks supplied (rounded up) *and*
   in at least one recent week: **weekly**. A visit absent from all recent weeks is not learned (below);
+- **varying time** (2026-11-26): when a weekday and booking type has 2 or more slots, none of them recurring, and no
+  date has more than one booking of that type, the slots' weeks are combined and judged by the same weekly rules (in at
+  least 3 of the recent weeks, or in at least half of all weeks and at least one recent week). If they qualify, ONE
+  weekly visit is learned: start = median of the recent-week starts (else all), rounded to 5 minutes; length and carers
+  needed as for any slot; `visit_rules` rule `"varying_time"`. Its bookings leave `one_offs`, and a `changed_in_period`
+  flag with `change: "variation"` says "booked at varying times (earliest to latest) – planned as one weekly visit at
+  HH:MM; check their visits". This is the coordinator booking the same visit at different times from week to week
+  (for example 19:15, 19:45, 20:00, 20:30), which split into slots that each missed the rules;
 - otherwise **irregular**: its bookings are listed in `one_offs` ("Happened in fewer than half of the weeks supplied, so
   it was not added.") and not added to the schedule. `counts.irregular` is the number of irregular slots and
   `counts.one_offs` the bookings listed.
@@ -217,7 +231,8 @@ the weeks) but is absent from all recent weeks is not added to the schedule and 
 `possibly_ended`: `{client id: {client_ref, display_name, items: [{day, booking_type, start, repeat, last_seen_week,
 weeks_seen}]}}`, for the coordinator to check. `visit_rules` (`{client id: {visit id: {rule, recent_weeks_seen}}}`,
 a sibling of `visit_evidence`, which keeps its every-other-week meaning) says which rule qualified each learned visit:
-`"recent"` only the recent-weeks rule (in at least 3 of the last 4 weeks but fewer than half of all), else `"long-run"`;
+`"recent"` only the recent-weeks rule (in at least 3 of the last 4 weeks but fewer than half of all), `"varying_time"`
+the varying-time rule above, else `"long-run"`;
 a visit on several days is `"recent"` if any day is. `recent_weeks` lists the Mondays used (empty when not used) and
 `counts.possibly_ended` / `counts.recent_only` count the two. Everything stays a proposal until the coordinator confirms.
 
@@ -276,6 +291,55 @@ is after the first learned week ("Schedule changed in CareLineLive on dd/mm/yyyy
 `suspended` when `ClientSuspended` is yes; `no_bookings_in_period` for a listed client with no bookings in the
 weeks supplied (not suspended). `confirmed` is always `false`: the coordinator confirms in the app. Display names
 are personal data for the coordinator only; logs hold counts only.
+
+#### Learning from visit times (`POST /schedules/learn`, optional `visit_times`)
+
+Optional extra file field `visit_times` (repeat for several weeks): CareLineLive **Visit Times** report(s), `.xlsx`, one row
+per carer. The header row is found by its column names (it need not be row 1) and column order does not matter; it needs
+`Client` (or `Section`), `Carer`, `Start`, `Arrived` and `Departed`, and uses `Duration`, `Status`, `Booking Type`, `Team`,
+`Cancelled` and `Original start` when present. A file that is not a readable workbook, or has no header row, is a `422` naming the
+file number. The report has no booking id and its client reference does not match the bookings, so rows are joined to the bookings
+uploaded in the same request by **client name + date + booked start** (then the original start), with the carer's name as tie-break
+(surname and first name, any order or case). Cancelled rows are ignored; `Missed` rows are counted and not learned from; rows with no
+`Arrived` are not learned from (second carers on a double-up usually have none). Nothing is stored. The response adds:
+
+- `visit_times_info`: counts only, `{ rows, matched, unmatched, weeks, missed, cancelled, pairs_learned, overruns_learned }`.
+- `learned_times`: the object below. It is a preview: the web app writes it to the settings file (`learned_times`) only when the
+  coordinator chooses "Apply learned times". It holds client IDs, teams and numbers: no names and no carer IDs.
+
+```json
+"learned_times": {
+  "source_weeks": ["2026-11-23"], "updated_at": "2026-11-26T09:00:00Z",
+  "pair_travel": [ { "from": "client id", "to": "client id", "minutes": 9, "n": 6 } ],
+  "peak_extra": [ { "team": null, "from": "07:00", "to": "10:00", "minutes": 4, "n": 40 } ],
+  "overruns": [ { "client_id": "...", "booking_type": "Morning Visit", "minutes": 10, "n": 5 } ],
+  "punctuality": { "n": 434, "median": 4.4, "p90": 20.8, "within_5": 0.516, "within_10": 0.684, "within_15": 0.825,
+                   "by_window": [ { "from": "07:00", "to": "10:00", "n": 109, "median": 9.7, "within_15": 0.716 } ],
+                   "back_to_back": { "n": 201, "median": 6.4, "p90": 21.6, "within_5": 0.463, "within_10": 0.617, "within_15": 0.791, "basis": "back_to_back" },
+                   "suggested_allowance": 15 },
+  "peak_extra_basis": "travel_estimate"
+}
+```
+
+- `pair_travel`: door-to-door minutes, the previous visit's `Departed` to the next visit's `Arrived` for the same carer on the same day,
+  consecutive visits (nothing between them, cancelled aside) at **different** clients, both matched. A gap is kept when it is 0 to 90 min
+  and not more than the booked gap (next booked start minus previous booked finish, at least 0) plus 60 min (longer is a wait, not travel).
+  Median per ordered pair, whole minutes, only pairs seen at least 3 times (`n`).
+- `peak_extra`: extra minutes over the travel estimate in four windows of the previous visit's check-out time (07:00-10:00, 10:00-14:00,
+  14:00-18:00, 18:00-23:00): the median of (kept gap minus estimate), estimate = straight-line km x 1.40 / 33 km/h x 60 + 4 min (0 under 50 m),
+  client positions from the read-only client locations the service already fetches. One entry per team (`team` = the team's name) and one for all
+  teams (`team: null`), only where `n` is at least 20 and the median is at least 5 min (`PEAK_MIN_N`, `PEAK_MIN_MINUTES`; smaller windows were noise: on 23-29 Nov they added a flat 2-4 min to almost every trip and filled 14 visits fewer). `peak_extra_basis` is `"travel_estimate"` for this; the engine adds it only to trips that use the estimate, never to a learned pair. If no client
+  locations are available it is `"lateness_back_to_back"` and `minutes` is instead the median minutes the next carer was late against the booked
+  start, on back-to-back visits (booked gap of 15 min or less).
+- `overruns`: per client and booking type, the median of (`Departed` minus `Arrived` minus booked length), kept when above 5 min and `n` is at least 3.
+  Visits more than 90 min away from the booked length (a forgotten check-out) are left out, and a second carer on the same visit counts once.
+  **Never negative: booked visit lengths are never shortened.**
+- `punctuality`: minutes after the booked start (early is negative) over all visits with an `Arrived` that are not missed; `within_N` is the
+  share (0 to 1) no more than N minutes late. `back_to_back` is the same over visits whose carer had another visit booked 15 min or less
+  before (`basis` is `"all"` when fewer than 20 such visits). `suggested_allowance` (5, 10 or 15) is the smallest late-arrival allowance covering 90% of
+  those arrivals, else 15: a suggestion for Settings > Agency, never applied by the service.
+
+The settings file's optional top-level `learned_times` is this object (absent in older files and kept when saving; a value that is not an object is a `422`).
 
 #### Draft run (`POST /runs` with `source=schedules`)
 Visits are generated for `week_start` from the settings file's `client_schedules`: a visit happens on its
@@ -392,7 +456,11 @@ row for each carer; `Double-up with` names the other), sorted by date, then care
 `Start`/`End` are the booked times; `New start` is blank if the plan keeps the booked start.
 `Compared with current` is `No change`, `Changed from <carer(s)>` or `Was unallocated`. Unfilled
 bookings come first on each day with `Carer` = `Unallocated` and the reason in
-`Compared with current`.
+`Compared with current`. There is one `Unallocated` row per missing carer (2026-11-26): an unfilled
+double-up has two, and a double-up with one carer found has that carer's row plus one `Unallocated`
+row whose `Double-up with` names the found carer. On a visit needing 2 or more carers the reason
+starts `Needs N carers, M found.`, and a found carer's row of a part-filled visit ends
+`; needs N carers, M found`. Single-carer visits are unchanged.
 
 ### `GET /runs/{id}/export/changes.csv` (Improve my rota)
 Columns, in order: `Day, Date, Give to, Booked time, New start, Client, Booking type, Booking ID,
@@ -419,10 +487,12 @@ dates `dd/mm/yyyy`. Columns: `Client, Day, Date, Start, New start, Duration (min
 Booking ID, Currently with, Suggested carer(s), Change, Done`. `Client` is the short display name.
 `Start` is the booked start; `New start` is blank unless the plan moves it. `Currently with` is
 the carer(s) as booked or `Unallocated`. `Suggested carer(s)` lists every carer of a double-up, or
-`No carer found`. `Change` is `Change` when the suggested carers differ from the current ones.
+`No carer found` once per missing carer (for example `Name; No carer found` for a double-up with one
+carer found). `Change` is `Change` when the suggested carers differ from the current ones, and
+gets `Needs N carers, M found` (joined with `; `) when a visit needing 2 or more carers is short.
 By client: sorted by client, date, start. By carer: a leading `Carer` column, one row per carer
 per visit (a double-up appears under each carer), sorted by carer, date, start; visits with no
-carer come first under `Unallocated`. Any other `{view}` is `404`; no result yet is `409`.
+carer come first under `Unallocated`, with one `Unallocated` row per missing carer. Any other `{view}` is `404`; no result yet is `409`.
 
 ### `DELETE /runs/{id}`
 Deletes the uploaded files and the result. `{ "deleted": true }`. Idempotent in effect
@@ -493,6 +563,8 @@ It holds personal data. Versioned so that a later release can read old files.
     "search_seconds_per_day": 10,
     "change_cost_pence": 1000,
     "time_step_minutes": 15,
+    "never_late_calls": true,
+    "never_late_early_minutes": 15,
     "working_days_mode": "preferred",
     "off_pattern_day_pence": 1500,
     "day_spread_pence": 0,
@@ -658,12 +730,14 @@ the web app already sends or reads.
   are included in `changes` even within tolerance. Report visits identify them with `route_time_required`
   and `required_time_reasons`. Any unresolved checks go into the team's `handoff_issues`.
 
-- **Late arrival allowance.** `agency.late_arrival_minutes` (integer: 0, 5, 10 or 15; default 0 (off); null or missing = 0;
+- **Late arrival allowance.** `agency.late_arrival_minutes` (integer: 0, 5, 10 or 15; default 15; null or missing = 15 since 2026-11-26 (was 0, off);
   anything else is a 422) goes to the engine as `Settings.late_arrival_minutes` (engine default 0, so older callers and
-  Problem JSON without it behave as before; `Settings.late_pence_per_min`, default 15, is the cheap rate). A visit with a
+  Problem JSON without it behave as before; `Settings.late_pence_per_min`, engine default 15, is the cheap rate, set from `agency.late_cost_pence_per_min`). A visit with a
   move window may start up to that many minutes after its booked start at `late_pence_per_min` (capped at the move cost);
   beyond the allowance a later start costs the full `move_cost_pence_per_min` for the extra minutes; an earlier start always
-  costs the full rate. Time-critical visits (window 0) are never late, and a late visit keeps its full duration. The
+  costs the full rate. Time-critical visits (window 0) are never late, and a late visit keeps its full duration.
+  **Morning, tea and bed visits are no longer late either while `agency.never_late_calls` is on** (the default): they
+  have `late_window` 0 (see Never-late calls below); the allowance applies only to lunch and other visits. The
   solver prices it with a second, mirror OR-Tools dimension ("Late", equal to "Time" at each visit) because a cumul var has
   only one soft upper bound: Time charges the cheap rate from the booked start, Late charges the difference to the full
   rate from start + allowance. Late starts may sit off the time step (a late arrival is not a retime). Improve pins
@@ -677,6 +751,52 @@ the web app already sends or reads.
   max_minutes_per_carer_day, by_carer_day: [{carer, date, late_arrivals, total_minutes, max_minutes}] }`. `notes.csv` says
   "arrives N min late – no edit needed"; `entry.csv` leaves "New start" blank and writes "Arrives N min late" under Change;
   `allocation.csv` keeps the planned start and adds "arrives N min late" to "Compared with current".
+- **Cost of a late minute.** `agency.late_cost_pence_per_min` (whole number from 0 up to `move_cost_pence_per_min`; default
+  **45**; null or missing = 45, or the move cost if that is lower ("Balance", 15); anything else is a 422) goes to the engine as `Settings.late_pence_per_min`. Keep it below the move
+  cost so a late arrival is preferred to a new time. A low value (15p, below travel at about 21p a minute) lets the engine choose lateness
+  just to save driving; 45 keeps carers on time when they can be. Measured on 23-29 Nov in New mode (15, 30, 45): filled 1,049 / 1,050 /
+  1,056 of 1,067; at 45, 460 visits exactly on time against 444 at 15 and 298 late arrivals against 321. Settings screen: "Cost of a late minute (advanced)".
+- **Learned times in planning (2026-11-26).** `agency.use_learned_times` (boolean, default true; anything else is a 422;
+  false ignores the settings file's `learned_times`). When on and `learned_times` exists, `build.py` uses it so the plan
+  matches real travel, and Improve and New rota both get it (all figures are by client ID, no names):
+  1. `pair_travel` (n >= 3): the region's travel provider is wrapped in the engine's `LearnedTravel(base, {(from_place,
+     to_place): minutes})`. For a known client-to-client pair, car travel is the learned door-to-door minutes
+     (previous check-out to next check-in), which already hold parking and door time, so the per-trip overhead is **not**
+     added again. Directional: a learned A to B says nothing about B to A (that uses the base provider). Floor against bad
+     logs (0-2 minute pairs from bulk check-ins): `max(learned, base minutes without the per-trip overhead, 3)`. Other
+     modes (foot, bus) and miles come from the base. Clients with no geocoded address are never matched.
+  2. `peak_extra` (only when `peak_extra_basis` is `"travel_estimate"`; `"lateness_back_to_back"` is informational and
+     never added): each visit whose booked start is in a window `from <= start < to` and whose booking team matches (team
+     null = all; the largest matching entry wins) gets `Visit.travel_extra` minutes. The engine adds it to car travel
+     **into** that visit in the travel matrix (not where there is no trip), so the time dimension, the travel cost (paid
+     time) and the reported `travel_before` all agree. It is added only to trips that use the travel estimate, never to a learned client pair (`TravelProvider.is_learned`): learned pair minutes are measured door to door and already include slow periods.
+  3. `overruns` (client_id plus booking_type match): `Visit.buffer_after` (minutes, default 0, backward compatible in the
+     Problem JSON). The routing service time of the stop is duration + buffer, so the same carer's next visit cannot be planned
+     within the usual overrun (both slots of a double-up; time-critical visits too); the buffer is not charged on the trip
+     home and is time only (no cost). The reported visit duration and end stay as booked: visit lengths are never shortened
+     and never shown longer.
+  The run's `notices` gains `learned_times_used` (counts of pairs, slow-period visits and buffers, no names) when any figure
+  was used. The car trip overhead in `MODES["car"]` is now 4 minutes (was 1): back-to-back legs on 23-25 Nov took a median 8.2
+  minutes door to door against 5.0 estimated; `MatrixTravel` (road routes) adds the same overhead to its driving minutes.
+- **Never-late calls.** Morning, teatime and bedtime visits must not start after their booked time; they may start
+  earlier. Lunch and other visits are booked back to back with no travel time and keep the late arrival allowance.
+  Agency settings (all optional in the file; older files load with the defaults):
+
+  | Setting | Default | Meaning |
+  |---|---|---|
+  | `never_late_calls` | `true` | Boolean. Off restores the old behaviour (every visit with a window may be late) |
+  | `never_late_early_minutes` | `15` | How much earlier such a visit may start: 0 to 60, a multiple of 5 (else 422). The visit's `window` becomes min(this, `move_window_minutes`) and `late_window` 0; earlier starts follow the time step |
+  | `call_time_bands` | `{"morning": ["06:00","11:30"], "tea": ["15:00","18:45"], "bed": ["19:00","22:00"]}` | Start inclusive, end exclusive, HH:MM, start before end. Used only when the booking type names no call |
+  | `call_booking_type_words` | `{"morning": ["morning","breakfast"], "tea": ["tea","teatime"], "bed": ["bed","bedtime"], "other": ["lunch","respite","domestic","night","sleep","social","shopping","sit","escort"]}` | Whole words, any case, matched against the CareLineLive booking type. File only (not shown in the web app) |
+
+  Classification (`loidis_service/calls.py`, `call_of`): a morning, tea or bed word in the booking type decides; else an
+  `other` word means a different kind of visit (not a call); else the booked start inside a band; else not a call. A visit
+  already window 0 (client time-critical booking type, coordinator lock, kept guest or outside-hours visit) stays window 0.
+  A visit starting earlier than booked is an ordinary time change (`moved`, a new time to enter), never a late arrival.
+  In Improve, if the coordinator's current time for a never-late visit is after its booked time, that pinned time stays
+  allowed (the visit's range becomes that one minute) so the visit is never left unplannable; any other start is not later
+  than booked. A run notice (`never_late_calls`) counts these visits by call and how many ended unfilled.
+
 - **Time step.** `agency.time_step_minutes` (integer: 1, 5, 10, 15 or 30; default 15; null or missing = 15; anything
   else is a 422) goes to the engine as `Settings.time_step_minutes` (engine default 1, so older callers and Problem
   JSON without it behave as before). A visit with a move window may only start on a multiple of the step, or at its
@@ -857,3 +977,36 @@ penalty, feasible or pence per minute (a test checks the result and the CSVs). T
 - **Draft runs are new-rota only.** Generated bookings have no booking id, so `changes.csv` and `notes.csv` do not apply;
   `allocation.csv` has `not generated yet` in the Booking ID column. In a draft the client column of the export is the
   display name from the uploaded `client_list` if there was one, else the client reference.
+
+#### Plan against actual (visit times)
+`POST /quality/visit-times` (multipart: `visit_times`, one or more CareLineLive Visit Times reports (xlsx, sheet "Visit Times",
+header row detected); optional `bookings`, the week's bookings CSV). Role check `read_personal` and one audit entry (field names
+and counts) through the run guard. Nothing is stored or changed; shortened and missed visits are for a manager to review against
+commissioned visit lengths. The response has **no client or carer names**: counts, percentages, minutes and row positions only
+(the web app shows names, if ever needed, from the file it already holds). A file that is not an xlsx, or lacks the Client, Carer,
+Start, Finish or Arrived columns, is refused with `422` (column names only).
+
+Only visits that are already past are counted (start at or before the latest check-in or check-out in the reports). The report has no
+booking id and one row per carer, so rows are grouped by client and booked start (double-ups) and by carer and day (back-to-back).
+Rows in overlapping reports for the same client, carer and start count once.
+
+- `punctuality`: carer visits with an arrival (`Punctuality` column, or Arrived minus Start): `n`, `median`, `p90` (minutes, late is
+  positive), `buckets` (15 or more early, 6-14 early, within 5, 6-10 late, 11-15 late, 16-30 late, over 30 late; whole minutes),
+  `up_to_5/10/15` (not more than N minutes late, early arrivals count), `late_over_15`, `early_over_5`.
+- `back_to_back`: the same figures for visits booked within 15 minutes of the same carer's previous visit end, for a different
+  client, against all other visits (`late_over_15_pct` added).
+- `duration`: actual (Departed minus Arrived) against the booked length, in buckets (shorter over 10, 6-10, within 5, longer 6-10,
+  over 10). A difference over 90 minutes, or an arrival with no check-out, is a forgotten check-out: left out and counted in
+  `forgotten_checkouts`.
+- `counts`: `past`, `future`, `with_arrival`, `missed` (Status Missed), `no_checkin` split into `no_checkin_second_carer` (another
+  carer checked in to the same client and start) and `no_checkin_single`.
+- `by_team`, `by_day`, `by_window` (07-10, 10-14, 14-18, 18-23, other hours), `by_type`: visits, `with_arrival`, `median`, `p90`,
+  `up_to_15_pct`, `late_over_15`, `missed`, `shortened` (more than 10 minutes under).
+- `visits`: per past visit `{i, date, start, team, type, punctuality, duration_diff, status, back_to_back, no_checkin}`; `i` is the
+  data row position (0-based) in the uploaded report(s).
+- `plan` (only with `bookings`): of the carer visits with a check-in, `same_carer`, `different_carer` and `no_plan_found` (counts
+  only; matched on client, date, start and carer names).
+
+There is one report parser: `visit_times.parse_report` (header found by column names, `Departed` required, `Finish` and
+`Punctuality` optional). `quality.read_reports` calls it, drops cancelled rows and rows with no client, and compares client and
+carer as title-free name word sets (so "Surname, Mrs First" and "First Surname" are the same person).

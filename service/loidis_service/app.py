@@ -24,12 +24,14 @@ from .draftcheck import parse_draft
 from .errors import ServiceError
 from .matching import match_carers
 from .preflight import availability_preflight
+from .quality import check_visit_times
 from .result import allocation_csv, changes_csv, entry_csv, filter_result, notes_csv, parse_export_filter
 from .run_access import RunGuard
 from .runs import RunStore
 from .schedules import _combine, add_clash_distances, learn, parse_client_list, scheduled_bookings
 from .settings_file import SettingsFile
 from .suggestions import suggestions_for
+from .visit_times import learn_times, parse_report
 
 log = logging.getLogger("loidis_service")
 
@@ -219,6 +221,7 @@ def create_app(store: RunStore | None = None, guard: RunGuard | None = None) -> 
     @app.post("/schedules/learn")
     async def schedules_learn(request: Request):
         """Learn client schedules from one or more bookings CSVs (any number of weeks)."""
+        user = guard.check(request, "read_personal")  # client schedules, carer shares, visit times
         form = await _read_form(request)
         files = await _files(form, "bookings")
         if not files:
@@ -229,6 +232,21 @@ def create_app(store: RunStore | None = None, guard: RunGuard | None = None) -> 
         result = learn(files, client_list, settings)
         shares, _unmatched = carer_shares_from_bookings(_combine(files), settings)
         result["continuity_shares"] = shares
+        reports = await _files(form, "visit_times")
+        if reports:
+            parsed = []
+            for n, data in enumerate(reports, 1):
+                try:
+                    parsed.append(parse_report(data))
+                except ServiceError as e:
+                    raise ServiceError(f"Visit times file {n}: {e.message}", e.status) from None
+            try:
+                locations = fetch_client_locations()  # read-only; best effort
+            except Exception:  # noqa: BLE001
+                locations = None
+                log.info("client locations unavailable for visit times")
+            result["learned_times"], result["visit_times_info"] = learn_times(parsed, _combine(files), locations)
+            log.info("visit times learned fields=%s counts=%s", sorted(result["visit_times_info"]), result["visit_times_info"])
         clashes = [f for f in result.get("flags", []) if f.get("kind") == "shared_carer_overlap"]
         links = result.get("carer_links", [])
         if clashes or links:
@@ -240,6 +258,13 @@ def create_app(store: RunStore | None = None, guard: RunGuard | None = None) -> 
                          n, len(clashes), m, len(links))
             except Exception:  # best effort: the flags are still useful without distances
                 log.info("clash distances unavailable")
+        fields = ["client_ids", "schedules", "carer_shares"]
+        live = _combine(files)
+        counts = {"bookings": len(live), "clients": len({b.client_id for b in live})}
+        if reports:
+            fields.append("visit_times")
+            counts["visit_times"] = result["visit_times_info"]["rows"]
+        guard.record(user, "view", None, fields, counts)
         return _json(result)
 
     @app.post("/schedules/suggestions")
@@ -252,6 +277,20 @@ def create_app(store: RunStore | None = None, guard: RunGuard | None = None) -> 
         result = suggestions_for(bookings, SettingsFile.from_json(settings))
         guard.record(user, "view", None, ["client_ids", "booking_times"],
                      {"clients": result["counts"]["clients_with_suggestions"], "bookings": result["counts"]["bookings"]})
+        return _json(result)
+
+    @app.post("/quality/visit-times")
+    async def quality_visit_times(request: Request):
+        """Plan against actual from CareLineLive visit times reports. Counts and times only: no names."""
+        user = guard.check(request, "read_personal")  # check-in times per visit
+        form = await _read_form(request)
+        reports = await _files(form, "visit_times")
+        if not reports:
+            raise ServiceError("The visit_times file is required.", 400)
+        bookings = await _file(form, "bookings")
+        result = check_visit_times(reports, bookings)
+        guard.record(user, "view", None, ["visit_times", "check_in_times", "booked_times"],
+                     {"reports": len(reports), "visits": result["counts"]["past"]})
         return _json(result)
 
     @app.post("/validate")
@@ -323,6 +362,7 @@ def create_app(store: RunStore | None = None, guard: RunGuard | None = None) -> 
 
     @app.post("/sync")
     async def sync(request: Request):
+        user = guard.check(request, "read_personal")  # carer names and client references from CareLineLive
         form = await _read_form(request)
         settings_raw = await _file(form, "settings")
         bookings_raw = await _file(form, "bookings")
@@ -388,6 +428,8 @@ def create_app(store: RunStore | None = None, guard: RunGuard | None = None) -> 
             },
         }
         log.info("sync carers=%d clients=%d unmatched=%d", len(api.carers), len(api.clients), len(unmatched))
+        guard.record(user, "view", None, ["carer_names", "client_references", "carer_teams"],
+                     {"carers": len(api.carers), "clients": len(api.clients)})
         return _json(result)
 
     @app.get("/sample/bookings.csv")

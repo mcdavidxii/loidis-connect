@@ -27,10 +27,21 @@ export const DEFAULT_AGENCY: AgencySettings = {
   search_seconds_per_day: 10,
   change_cost_pence: 1000,
   arrival_tolerance_minutes: 15,
-  late_arrival_minutes: 0, // off by default (fill, then times, then carers); 5, 10 or 15 lets a back-to-back visit start late; never time-critical visits
+  late_arrival_minutes: 15, // the coordinator's way (DECISIONS 2026-11-26); 0, 5, 10 or 15; never time-critical visits
+  late_cost_pence_per_min: 45, // pence a late minute costs (measured 2026-11-26; 0 up to the move cost); same as the service DEFAULT_AGENCY
+  never_late_calls: true, // morning, tea and bed visits are never late (the coordinator's rule); same as the service DEFAULT_AGENCY
+  never_late_early_minutes: 15, // how much earlier such a visit may start
+  call_time_bands: { morning: ["06:00", "11:30"], tea: ["15:00", "18:45"], bed: ["19:00", "22:00"] },
+  call_booking_type_words: {
+    morning: ["morning", "breakfast"],
+    tea: ["tea", "teatime"],
+    bed: ["bed", "bedtime"],
+    other: ["lunch", "respite", "domestic", "night", "sleep", "social", "shopping", "sit", "escort"],
+  },
+  use_learned_times: true,
   working_days_mode: "preferred", // saved days are a preference; "fixed" plans on saved days only
   off_pattern_day_pence: 1500, // cost of a carer working a day outside their saved days (DEFAULT_OFF_PATTERN_DAY_PENCE)
-  time_step_minutes: 1, // exact minutes by default (fill first); 15 = quarter-hour, costs some fill
+  time_step_minutes: 15, // the coordinator's quarter-hour; a day with unfilled visits is retried with exact minutes for those visits
   pay_pence_per_hour: null,
   mileage_pence_per_mile: null,
   travel_time_paid: null,
@@ -176,6 +187,7 @@ export function validateSettings(raw: unknown): { settings?: SettingsFile; error
       })),
       carer_name_matches: o.carer_name_matches ?? [],
       client_schedules: readSchedules(o.client_schedules),
+      ...(o.learned_times && typeof o.learned_times === "object" ? { learned_times: o.learned_times } : {}),
     },
   };
 }

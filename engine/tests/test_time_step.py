@@ -6,6 +6,7 @@ from datetime import date
 from loidis_rota.models import Block, Carer, Client, Location, Problem, Settings, Visit
 from loidis_rota import solver
 from loidis_rota.solver import Pin, solve_day, solve_improve_week, solve_week
+from loidis_rota.travel import MODES
 
 MON = date(2026, 11, 16)
 
@@ -88,12 +89,13 @@ def test_setting_round_trips_and_old_files_default_to_one():
 
 
 # --- fill-safe fallback: the grid never costs a visit -----------------------------------------
-# One carer, two blocks: 07:00-09:00 and 09:45-11:55. V1 (time-critical, 10:00-10:52) leaves V2
+# One carer, two blocks: 07:00-09:00 and 09:45-11:55 (plus the car overhead's extra minutes beyond 1, so
+# the trip home after V2 still fits as it did when the overhead was 1 minute). V1 (time-critical, 10:00-10:52) leaves V2
 # (booked 10:30, +-30, an hour long) only 10:52-11:00 as a start. The next grid time, 11:00, would
 # end at 12:00, after the carer finishes, so on the grid alone V2 cannot be covered.
 # V4 (08:00-08:20) pushes V3 (booked 08:10, +-60, half an hour) to 08:20 or later: grid 08:30.
 def _gap_problem(step):
-    blocks = [Block(0, 7 * 60, 9 * 60), Block(0, 9 * 60 + 45, 11 * 60 + 55)]
+    blocks = [Block(0, 7 * 60, 9 * 60), Block(0, 9 * 60 + 45, 11 * 60 + 55 + MODES["car"][1] - 1)]
     visits = [_v("V1", 600, 0, 52), _v("V2", 630, 30), _v("V3", 490, 60, 30), _v("V4", 480, 0, 20)]
     return _problem(visits, step, blocks=blocks)
 

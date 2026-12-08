@@ -340,6 +340,7 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                 observed_start_times.append({"day": DAYS[wd], "booking_type": btype, "start": hhmm(observed_start),
                                              "weeks": [w.isoformat() for w in sorted(observed_weeks)]})
             slots = _cluster(items)
+            ended_before = len(ended)
             infos = []
             for sl in slots:
                 present: dict[date, list[date]] = defaultdict(list)
@@ -423,6 +424,35 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                     repeat = "weekly"
                 classified.append((sl, present, start, dur, need, repeat, anchor, retimed_weekly, rule, recent_n))
 
+            # Varying time: the same visit booked at different times can split into slots that each
+            # miss the weekly rules. When no slot is recurring, at most one booking of this type falls
+            # on any date, and the slots' weeks combined qualify, plan ONE weekly visit and flag it.
+            if (len(infos) >= 2 and not any(c[5] for c in classified)
+                    and len({b.day for b in items}) == len(items)):
+                union = {w for _, present, *_ in infos for w in present}
+                union_recent_n = sum(1 for w in union if w in recent) if recent else 0
+                if ((recent and union_recent_n >= RECENT_MIN)
+                        or (len(union) * 2 >= len(weeks) and (not recent or union_recent_n > 0))):
+                    basis = [b for b in items if monday_of(b.day) in recent] if recent else []
+                    basis = basis or items
+                    med = statistics.median(sorted(b.start for b in basis))
+                    start = (int(round(med / ROUND_MIN)) * ROUND_MIN) % 1440
+                    present_all: dict[date, list[date]] = defaultdict(list)
+                    for b in items:
+                        present_all[monday_of(b.day)].append(b.day)
+                    earliest, latest = min(b.start for b in items), max(b.start for b in items)
+                    classified = [(sorted(items, key=lambda b: (b.start, b.day)), present_all, start,
+                                   _recent_mode(basis, "duration"), _recent_mode(basis, "expected"),
+                                   "weekly", None, False, "varying_time", union_recent_n)]
+                    del ended[ended_before:]
+                    period_changes.append({
+                        **base_c, "kind": "changed_in_period",
+                        "detail": (f"{_DAYNAME[wd]} {btype}: booked at varying times ({hhmm(earliest)} to "
+                                   f"{hhmm(latest)}) – planned as one weekly visit at {hhmm(start)}; "
+                                   "check their visits"),
+                        "day": DAYS[wd], "booking_type": btype, "change": "variation",
+                        "from_start": hhmm(earliest), "to_start": hhmm(start), "week": None})
+
             # Shorter windows after a phased move can make two replacement times
             # qualify as weekly. Keep the better-supported candidate unless a
             # shared date proves that both visits occurred alongside each other.
@@ -493,7 +523,8 @@ def learn(files: list[bytes], client_list: bytes | None, settings: SettingsFile 
                 evidence[f"v{i}"] = {"weeks_seen": seen, "weeks_expected": expected}
             # which rule qualified the visit; "recent" = only the recent-weeks rule (the least supported day)
             rules = m["rules"]
-            rule_ = "recent" if any(r == "recent" for r, _ in rules) else "long-run"
+            rule_ = ("recent" if any(r == "recent" for r, _ in rules)
+                     else "varying_time" if any(r == "varying_time" for r, _ in rules) else "long-run")
             counts["recent_only"] += rule_ == "recent"
             visit_rules.setdefault(cid, {})[f"v{i}"] = {
                 "rule": rule_, "recent_weeks_seen": min(n for _, n in rules) if recent else None}

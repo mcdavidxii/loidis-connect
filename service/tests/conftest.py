@@ -35,6 +35,9 @@ def client_names() -> set[str]:
 def files():
     s = fake_data.settings_dict(all_matches=True)
     s["agency"]["search_seconds_per_day"] = 1  # the engine still uses about 2 s a day
+    # the run tests assert exact-minute plans with no late arrivals; the app defaults are 15 and 15 (2026-11-26)
+    s["agency"]["time_step_minutes"] = 1
+    s["agency"]["late_arrival_minutes"] = 0
     return {
         "bookings": fake_data.bookings_csv().encode(),
         "settings": json.dumps(s).encode(),

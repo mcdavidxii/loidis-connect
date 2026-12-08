@@ -1,7 +1,7 @@
 // Browser-side client for the engine API. Requests go to /api/engine/..., which is the
 // mock or a proxy to the real service (see app/api/engine/[...path]/route.ts).
 
-import type { LearnResult, PreflightResult, RunState, ScheduleSuggestions, SettingsFile, SyncResult } from "./types";
+import type { LearnResult, PreflightResult, QualityResult, RunState, ScheduleSuggestions, SettingsFile, SyncResult } from "./types";
 import { settingsToJson } from "./settings";
 
 const BASE = "/api/engine";
@@ -41,15 +41,16 @@ export async function syncFromCareLineLive(files: { bookings?: File; settings?: 
 }
 
 // Learns each client's weekly pattern from several past weeks of bookings.
-export async function learnSchedules(input: { bookings: File[]; clientList?: File; settings?: SettingsFile }): Promise<LearnResult> {
+export async function learnSchedules(input: { bookings: File[]; clientList?: File; settings?: SettingsFile; visitTimes?: File[] }): Promise<LearnResult> {
   const form = new FormData();
   input.bookings.forEach((f) => form.append("bookings", f));
+  (input.visitTimes ?? []).forEach((f) => form.append("visit_times", f));
   if (input.clientList) form.set("client_list", input.clientList);
   if (input.settings) form.set("settings", new File([settingsToJson(input.settings)], "settings.json", { type: "application/json" }));
   const res = await fetch(`${BASE}/schedules/learn`, { method: "POST", body: form });
   if (!res.ok) return fail(res);
   const body = await res.json();
-  return { weeks: body.weeks ?? [], schedules: body.schedules ?? {}, one_offs: body.one_offs ?? [], flags: body.flags ?? [], counts: body.counts, carer_links: body.carer_links, carer_weekdays: body.carer_weekdays, carer_weekdays_unmatched: body.carer_weekdays_unmatched, continuity_shares: body.continuity_shares, client_activity: body.client_activity, visit_evidence: body.visit_evidence, visit_rules: body.visit_rules, possibly_ended: body.possibly_ended, notes: body.notes };
+  return { weeks: body.weeks ?? [], schedules: body.schedules ?? {}, one_offs: body.one_offs ?? [], flags: body.flags ?? [], counts: body.counts, carer_links: body.carer_links, carer_weekdays: body.carer_weekdays, carer_weekdays_unmatched: body.carer_weekdays_unmatched, continuity_shares: body.continuity_shares, client_activity: body.client_activity, visit_evidence: body.visit_evidence, visit_rules: body.visit_rules, possibly_ended: body.possibly_ended, notes: body.notes, learned_times: body.learned_times, visit_times_info: body.visit_times_info };
 }
 
 // Compares one real week's bookings with the saved schedules and returns suggestions. Nothing is applied or stored.
@@ -58,6 +59,16 @@ export async function suggestScheduleChanges(bookings: File, settings: SettingsF
   form.set("bookings", bookings);
   form.set("settings", new File([settingsToJson(settings)], "settings.json", { type: "application/json" }));
   const res = await fetch(`${BASE}/schedules/suggestions`, { method: "POST", body: form });
+  if (!res.ok) return fail(res);
+  return res.json();
+}
+
+// Plan against actual from visit times reports (xlsx). The optional bookings CSV adds a planned-carer comparison.
+export async function checkVisitTimes(reports: File[], bookings?: File | null): Promise<QualityResult> {
+  const form = new FormData();
+  reports.forEach((f) => form.append("visit_times", f));
+  if (bookings) form.set("bookings", bookings);
+  const res = await fetch(`${BASE}/quality/visit-times`, { method: "POST", body: form });
   if (!res.ok) return fail(res);
   return res.json();
 }

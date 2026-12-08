@@ -79,15 +79,33 @@ def test_late_arrival_when_the_carer_changes_is_listed_but_needs_no_time_edit():
 
 
 def test_setting_default_validation_and_engine_mapping():
-    assert DEFAULT_AGENCY["late_arrival_minutes"] == 0
+    assert DEFAULT_AGENCY["late_arrival_minutes"] == 15
     base = json.loads(SettingsFile().to_json())
     base["agency"].pop("late_arrival_minutes", None)
-    assert SettingsFile.from_dict(base).agency["late_arrival_minutes"] == 0  # an older file
+    assert SettingsFile.from_dict(base).agency["late_arrival_minutes"] == 15  # an older file: the coordinator's way
     for ok in (0, 5, 10, 15):
         base["agency"]["late_arrival_minutes"] = ok
         s = SettingsFile.from_dict(base)
         assert SettingsFile.from_json(s.to_json()).agency["late_arrival_minutes"] == ok
     for bad in (7, 20, -5, "10", True):
         base["agency"]["late_arrival_minutes"] = bad
+        with pytest.raises(ServiceError):
+            SettingsFile.from_dict(base)
+
+
+def test_late_cost_setting_default_validation_and_mapping():
+    base = json.loads(SettingsFile().to_json())
+    base["agency"].pop("late_cost_pence_per_min", None)
+    assert SettingsFile.from_dict(base).agency["late_cost_pence_per_min"] == DEFAULT_AGENCY["late_cost_pence_per_min"]
+    assert 0 <= DEFAULT_AGENCY["late_cost_pence_per_min"] < DEFAULT_AGENCY["move_cost_pence_per_min"]
+    base["agency"]["move_cost_pence_per_min"] = 15  # "Balance": a missing late cost stays within it
+    assert SettingsFile.from_dict(base).agency["late_cost_pence_per_min"] == 15
+    base["agency"]["move_cost_pence_per_min"] = 60
+    for ok in (0, 15, 60):
+        base["agency"]["late_cost_pence_per_min"] = ok
+        s = SettingsFile.from_dict(base)
+        assert SettingsFile.from_json(s.to_json()).agency["late_cost_pence_per_min"] == ok
+    for bad in (-1, 61, 7.5, "15", True):
+        base["agency"]["late_cost_pence_per_min"] = bad
         with pytest.raises(ServiceError):
             SettingsFile.from_dict(base)
