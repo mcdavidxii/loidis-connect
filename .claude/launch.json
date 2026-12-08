@@ -1,0 +1,38 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "engine-service-fake",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set ENGINE_FAKE_API=1&& cd /d C:\\Users\\mcdav\\OneDrive\\Documents\\Github\\loidisconnect\\service && .venv\\Scripts\\python -m loidis_service --port 8000"],
+      "port": 8000
+    },
+    {
+      "name": "engine-service-live",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set CARELINE_ENV_FILE=C:\\Users\\mcdav\\OneDrive\\Documents\\Github\\loidisconnect\\.env&& cd /d C:\\Users\\mcdav\\OneDrive\\Documents\\Github\\loidisconnect\\service && .venv\\Scripts\\python -m loidis_service --port 8000"],
+      "port": 8000,
+      "autoPort": false
+    },
+    {
+      "name": "web-ui-fake",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set ENGINE_API_URL=http://127.0.0.1:8001&& set NEXT_DIST_DIR=.next-build&& cd /d C:\\Users\\mcdav\\OneDrive\\Documents\\Github\\loidisconnect\\web && npm run dev -- --hostname 127.0.0.1 -p 3001"],
+      "port": 3001,
+      "autoPort": false
+    },
+    {
+      "name": "engine-service-fake-8001",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set ENGINE_FAKE_API=1&& cd /d C:\\Users\\mcdav\\OneDrive\\Documents\\Github\\loidisconnect\\service && .venv\\Scripts\\python -m loidis_service --host 127.0.0.1 --port 8001"],
+      "port": 8001,
+      "autoPort": false
+    },
+    {
+      "name": "web-ui",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set ENGINE_API_URL=http://127.0.0.1:8000&& cd /d C:\\Users\\mcdav\\OneDrive\\Documents\\Github\\loidisconnect\\web && npm run dev -- -p 3000"],
+      "port": 3000
+    }
+  ]
+}

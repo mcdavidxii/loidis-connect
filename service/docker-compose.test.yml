@@ -1,0 +1,17 @@
+# Throwaway test database for the pytest suite: 127.0.0.1:5434, data in memory (tmpfs),
+# throwaway password. Never put real or made-up-but-sensitive data here.
+#   docker compose -f docker-compose.test.yml up -d
+#   docker compose -f docker-compose.test.yml down
+name: loidis-db-test
+services:
+  db-test:
+    image: postgres:16
+    container_name: loidis-postgres-test
+    ports:
+      - "127.0.0.1:5434:5432"
+    environment:
+      POSTGRES_USER: loidis_owner
+      POSTGRES_PASSWORD: loidis_test
+      POSTGRES_DB: loidis_test
+    tmpfs:
+      - /var/lib/postgresql/data

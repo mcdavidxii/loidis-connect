@@ -65,7 +65,7 @@ def main(argv=None) -> int:
 
         def progress(day, res):
             n = sum(1 for v in problem.visits if v.day == day)
-            print(f"  {DAYS[day]}: {len(res.assigned)}/{n} visits filled ({time.time() - t0:.0f}s)")
+            print(f"  {DAYS[day]}: {len(res.assigned)}/{n} visits filled on first pass ({time.time() - t0:.0f}s)")
 
         week = solve_week(problem, args.seconds, progress)
         report = build_report(problem, week)

@@ -31,6 +31,8 @@ def carer_rule_failure(
     absence = problem.absence(carer.id, visit.day)
     if absence:
         return {"sick": "off sick", "annual_leave": "on annual leave"}.get(absence.type, "absent")
+    if not carer.contract_active_on(when):
+        return "contract not active"
     if carer.dbs_expiry < when:
         return "DBS check expired"
     if carer.training_expiry < when:

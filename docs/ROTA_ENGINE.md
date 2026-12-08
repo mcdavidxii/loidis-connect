@@ -21,9 +21,11 @@ published.** Prototype code: [`../engine/`](../engine/).
 | Rule | Type | Status |
 |---|---|---|
 | Carer available, not on annual leave or sick | Must | Built |
-| DBS check and mandatory training current on the visit date | Must | Built |
+| DBS check and mandatory training current on the visit date | Must | Checked when expiry dates are supplied. The Review screen identifies suggested assignments with missing dates. |
+| Carer's contract active on the visit date (optional start and finish date, inclusive; blank = no limit). Failure reason: "contract not active". Later from CareLineLive `/carers/{carer}/contracts` (`start_date`, `finish_date`) | Must | Built |
 | Required skills present (hoist, medication, nights) | Must | Built |
 | Visit starts within its time window (±15/±30 min, set per visit) | Must | Built |
+| One client's visits on the same day keep their booked order when both are filled. Visits that overlapped as booked keep that exception. A double-up is one visit needing two carers. | Must | Built |
 | Two different carers on double-up visits, starting together; each travels from and to their own places | Must | Built |
 | Client's gender preference (e.g. no male carers) | Must | Built |
 | Client's do-not-send list (carers not allowed to that client) | Must; may be **suggested** to the coordinator when it blocks a visit | Built |
@@ -46,7 +48,7 @@ published.** Prototype code: [`../engine/`](../engine/).
    plans each carer's whole day at once, so the next visit is close to the last one.
 4. Double-ups are solved in two passes: first find a plan, drop any half-filled
    double-ups, then polish with "both carers or neither".
-5. Days run Monday to Sunday so weekly hours and rest after nights carry forward.
+5. Days run Monday to Sunday so weekly hours and rest after nights carry forward. If a later visit is unfilled and only the required number of carers are eligible, the engine can retry once with capacity from their weekly minutes or days set aside. The retry must cover all the visits the first plan covered and at least one more.
 6. Output: each carer's route and timeline, travel time and miles, unfilled visits
    with reasons and the nearest carers who were busy, client and carer hours gaps,
    and unfilled carer-minutes by hour (where extra carers are needed).
@@ -59,15 +61,41 @@ published.** Prototype code: [`../engine/`](../engine/).
   carers' hours first; on the same data this cut travel 8% and filled 2 more visits)
 - Unused contracted time (paid anyway) and time beyond contract
 - Moving a visit off its booked start: `shift_pence_per_min` pence per minute of difference (default 0, so any start inside the visit's window is free). Same units as the travel and hours costs above, so 15 means a 20-minute move costs the same as 300p of travel. A double-up is charged once; sickness-cover pins are not charged
+- Changing a visit's carer: `change_pence_per_visit` pence for each carer slot filled by someone not in the visit's `current_carers` (default 0 = ignore the current allocation). Applied on the arcs into the visit's stop, the same way as the continuity penalty, so swapping one carer of a double-up costs one change. Visits with no current carers (unallocated) have no change cost.
+
+### Two modes
+
+- **New rota** (no `current_carers`, or `change_pence_per_visit` 0): plans the week from scratch.
+- **Improve my rota** validates a starting plan using the coordinator's assigned carers,
+  the permitted visit windows and the normal route and weekly constraints. It reserves
+  scarce capacity and tries day repairs, prioritising days with double-up gaps. It keeps
+  every booking already covered by the feasible plan, and at the same coverage prefers
+  fewer changes to carers or booked starts followed by lower travel cost among the alternatives found. The
+  validation and repair search is time-bounded. Review shows all previously covered
+  bookings and which were validated with a repair or left for a decision.
+
+### Change classes (Improve my rota)
+
+Each visit with carers gets a `change_class`:
+
+- `carer`: the carers differ from `current_carers`, or the visit was unallocated. If `new_time_needed` is true, include the new start when applying the change.
+- `time_with_change`: same carers, start shifted beyond the tolerance, and a carer on it gains or loses another visit that day (must be applied too).
+- `time_note`: same carers, shifted beyond the tolerance, carer-day untouched (only fits the travel model).
+- `time_within_tolerance`: same carers, shifted by no more than the tolerance (a note).
+- `late_arrival`: same carers, starting 1 to `late_arrival_minutes` after the booked start (back-to-back travel); listed for approval, never a time edit, even beyond the tolerance. Priced in the solver at `late_pence_per_min` (default 15) up to the allowance and the full `shift_pence_per_min` beyond it; never for time-critical visits.
+- `unchanged`.
+
+Metrics: `changes_to_apply` = `carer` + `time_with_change`; also `time_notes`, `time_within_tolerance` and `carer_changes_new_time`.
+- `arrival_tolerance_minutes` controls which time shifts start as advisory. The report checks the result of leaving each advisory shift at its booked time and includes any edits required for availability, travel, client visit order or overnight rest. It flags conflicts that need a decision, including unfilled visits whose existing allocation remains in the current rota.
 - A very large penalty for any unfilled visit, so filling visits always comes first
 
 ## Sickness cover
 
-Mark the carer absent, keep every other visit with its carer near its planned time,
-and re-plan only the affected visits. The search starts from the existing plan, and a
-planned visit is never dropped to cover someone else's (it would just move the problem
-to another client). On made-up data, a carer with 13 visits off sick on Wednesday:
-8 re-covered, 5 not covered (morning peak), 0 other visits changed.
+Mark the carer absent and replan the affected day. The search starts from the existing
+plan and requires unaffected visits to stay with their existing carers. Any movement
+stays within the booked window and respects the client's visit order. Overnight cover
+must leave enough rest before the carer leaves for their first existing visit the following day.
+If unaffected assignments cannot be preserved, the cover run stops with an error.
 
 ## Unfilled visits
 
@@ -77,9 +105,15 @@ you approve"). The coordinator decides; the engine never books them.
 
 ## Travel times
 
-- Prototype: straight-line distance times a road factor, at typical speeds per mode.
-- Next: road routing, either Google Maps (live traffic, paid per request) or a
-  self-hosted OSRM server (free, no live traffic). Cache results between postcodes.
+- Default (the estimate): straight-line distance times a road factor (1.35), at typical speeds per mode.
+- Travel is pluggable (`loidis_rota/travel.py`): a `TravelProvider` gives minutes and miles for a pair of
+  places and a mode. `problem.travel` holds it (default `EstimateTravel`; it is not part of the Problem
+  JSON); the solver, the report and the scoring of a current rota all use it, so every plan being compared
+  uses the same figures. `solve_week(..., travel=provider)` and `cover_absence(..., travel=provider)` set it
+  for a call. `MatrixTravel(table)` holds precomputed car travel keyed by (from, to) place; a pair that is
+  not in the table, and every other mode (walking, bus), falls back to the estimate.
+- Road routing: a local OSRM server on public OpenStreetMap extracts (see `tools/routing/README.md`); the
+  service builds the table and passes a `MatrixTravel` (see `service/README.md`). Live traffic is not used.
 
 ## Open questions
 
