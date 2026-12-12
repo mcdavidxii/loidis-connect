@@ -1,0 +1,75 @@
+.page-head p { margin: 3px 0 0; color: var(--muted) }
+.badge { background: white; box-shadow: var(--shadow) }
+.draft { color: #854d0e; background: #fff8e1 }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin-bottom: 16px }
+.metrics > * { padding: 16px; border-radius: 12px; box-shadow: var(--shadow); background: white; color: var(--muted); text-decoration: none; font-size: 13px }
+.metrics strong { display: block; font-size: 22px; margin-top: 4px; color: var(--ink) }
+.metrics a strong { color: var(--brand) }
+.metrics a:hover { box-shadow: inset 0 0 0 1px var(--brand) }
+.refresh, .filters { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 16px }
+.refresh button { margin-left: auto }
+.filters input[type=search] { max-width: 360px }
+.filters label, .chk { margin: 0; font-weight: 400 }
+.filters output { margin-left: auto; color: var(--muted) }
+.table-wrap { overflow: auto; margin: 12px 0 20px; background: white; box-shadow: var(--shadow); border-radius: 12px }
+table { width: 100%; border-spacing: 0; overflow-wrap: normal; font-size: 13px }
+th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--line) }
+th { color: var(--muted); background: #f8fafc; font-weight: 600; font-size: 12px }
+tr:last-child > * { border-bottom: 0 }
+td:first-child { min-width: 120px }
+td.n, th.n { text-align: right }
+td.n { white-space: nowrap }
+td a { font-weight: 600; text-decoration: none }
+td a:hover { text-decoration: underline }
+tr[data-href] { cursor: pointer }
+tr.bad, .err { background: #fef0f0 }
+tr.warn { background: #fff8e1 }
+tr:hover td { background: #0f7b6c09 }
+td.no, .err, button[value=rejected] { color: #a21b24 }
+button[value=rejected] { background: white; border-color: #fecaca }
+button[value=rejected]:hover { background: #fef0f0 }
+td.ok, .okay { color: #166534; background: #ecfdf3 }
+th button { padding: 0; min-height: 24px; color: inherit; background: none; white-space: nowrap }
+th button:hover { color: var(--brand); background: none }
+th button::after { content: ' ↕' }
+th[aria-sort=ascending] button::after { content: ' ↑' }
+th[aria-sort=descending] button::after { content: ' ↓' }
+.bar { display: block; width: clamp(80px, 20vw, 280px); height: 8px; border-radius: 6px; background: var(--soft); fill: var(--brand) }
+.msg { padding: 14px; margin: 12px 0; border-radius: 10px; border: 1px solid var(--line) }
+form.card { max-width: 680px }
+form.card button { margin-top: 16px }
+form.inline { display: inline }
+form.inline button { margin: 2px; font-size: 12px; white-space: nowrap; padding: 5px 10px; min-height: 32px }
+summary { cursor: pointer; font-weight: 600 }
+pre { font: inherit; white-space: pre-wrap }
+h2 span.muted { font-size: 12px; font-weight: 400 }
+@media (max-width: 960px) {
+  .metrics { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .metrics strong { font-size: 18px }
+  .refresh button { margin-left: 0 }
+}
+@media print { .table-wrap { overflow: visible } table { font-size: 10px } th, td { padding: 3px } }
+.mileage-check h2 { margin: 10px 0 6px }
+.mileage-check p { margin: 6px 0 12px }
+.review-visit { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); padding: 12px 0 }
+.review-visit small { display: block; color: var(--muted); margin-top: 3px; font-size: 13px }
+.review-links { display: flex; flex-wrap: wrap; gap: 6px 16px; font-weight: 600 }
+.review-visit:last-child { padding-bottom: 0 }
+.import-form { max-width: 1000px; margin-top: 24px }
+.period-choice, .import-submit { display: flex; align-items: center; flex-wrap: wrap; gap: 12px }
+.period-choice input[type=month] { width: auto }
+.period-choice label, .file-grid label { margin: 0 }
+.period-choice output { font-weight: 600; color: var(--brand) }
+.file-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr)); gap: 16px; margin: 16px 0 }
+.file-grid > div { display: flex; flex-direction: column; border-radius: 10px; border: 1px dashed #b6c5d7; padding: 16px; background: #f8fafc }
+.file-grid p, .import-form small { font-size: 13px; font-weight: 400; color: var(--muted) }
+.file-grid p { margin-top: 6px }
+.import-form small { margin-left: 6px }
+.import-form input[type=file] { background: white; margin-top: auto; font-size: 13px }
+.import-form input::file-selector-button { border: 0; border-radius: 6px; background: var(--soft); color: var(--brand); padding: 7px 10px; margin-right: 10px; font: inherit; font-weight: 600; cursor: pointer }
+.import-form input[type=number] { margin-top: 6px; font-weight: 400 }
+.import-submit { justify-content: space-between }
+.import-submit p { flex: 1 1 310px; max-width: 620px; color: var(--muted); font-size: 13px }
+.unassigned input[type=search] { max-width: 360px }
+.unassigned select { width: auto; max-width: 100% }
+.review-visit[hidden] { display: none }

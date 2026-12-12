@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loidis · Mileage checker</title><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body>
+<aside class="sidebar">
+<div class="brand">Loidis Connect<small>Mileage checker</small></div>
+<nav aria-label="Mileage checker views">
+<a href="#local" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17h14M7 17l-2-6h14l-2 6M7 11l2-5h6l2 5M7 17v2m10-2v2M8 14h.01M16 14h.01"/></svg>Local mileage</a>
+<a href="#public"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z"/></svg>Public comparison</a>
+</nav>
+<p class="storage">Local checker<br>Private locations stay on this computer.</p>
+</aside>
+<main id="main-content">
+<header class="page-head"><div><h1>Mileage checker</h1><p>Compare route estimates and review the miles between visits.</p></div><span class="badge">Local workspace</span></header>
+<section class="panel" id="local-view" aria-labelledby="local-heading">
+<div class="panel-heading"><div><p class="eyebrow">Private workspace</p><h2 id="local-heading">Check a journey</h2></div><span class="badge">Private · local routing</span></div>
+<p class="section-copy">Use an address, postcode or latitude, longitude. Private locations stay within this local checker and are never used in Google links.</p>
+<form id="local-form">
+<div class="field-grid"><div class="field"><label for="local-origin">Saved origin <span aria-hidden="true">*</span></label><div class="client-picker"><input id="local-origin" name="origin" required autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="origin-clients" aria-describedby="client-search-hint origin-client-status" placeholder="Client name, address, postcode or coordinates"><ul id="origin-clients" class="client-options" role="listbox" aria-label="Origin clients" hidden></ul></div><p id="origin-client-status" class="hint client-status" role="status"></p></div><div class="field"><label for="local-destination">Saved destination <span aria-hidden="true">*</span></label><div class="client-picker"><input id="local-destination" name="destination" required autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destination-clients" aria-describedby="client-search-hint destination-client-status" placeholder="Client name, address, postcode or coordinates"><ul id="destination-clients" class="client-options" role="listbox" aria-label="Destination clients" hidden></ul></div><p id="destination-client-status" class="hint client-status" role="status"></p></div></div>
+<p id="client-search-hint" class="hint">Type at least two characters to find a client with a saved pin, or enter a location manually. Use arrow keys and Enter to select.</p>
+<details><summary>Compare alternate pins <span class="optional">optional</span></summary><p class="hint">Enter coordinates for one or both locations. An empty field uses the saved pin.</p><div class="field-grid"><div class="field"><label for="local-origin-pin">Alternate origin</label><input id="local-origin-pin" name="originPin" autocomplete="off" placeholder="Latitude, longitude"></div><div class="field"><label for="local-destination-pin">Alternate destination</label><input id="local-destination-pin" name="destinationPin" autocomplete="off" placeholder="Latitude, longitude"></div></div></details>
+<div class="form-footer"><div class="field recorded"><label for="recorded-miles">CareLineLive mileage for this leg <span class="optional">optional</span></label><div class="input-unit"><input id="recorded-miles" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00"><span>miles</span></div><p class="hint">Used in this browser to show the difference.</p></div><button type="submit" id="local-submit">Compare mileage <span aria-hidden="true">→</span></button></div>
+</form>
+<p id="local-error" class="error" role="alert" hidden></p><div id="local-results" class="results" aria-live="polite" aria-atomic="true"></div>
+</section>
+<section class="panel public-panel" id="public-view" aria-labelledby="public-heading" hidden>
+<div class="panel-heading"><div><p class="eyebrow">Separate public test</p><h2 id="public-heading">Google Maps comparison</h2></div><span class="badge neutral">Public addresses only</span></div>
+<p class="section-copy">Test with public places, such as a station or library. Do not enter client or carer details here. Opening a route sends these public locations to Google Maps.</p>
+<form id="public-form"><div class="field-grid"><div class="field"><label for="public-origin">Public origin <span aria-hidden="true">*</span></label><input id="public-origin" name="origin" required autocomplete="off" placeholder="Public place or address"></div><div class="field"><label for="public-destination">Public destination <span aria-hidden="true">*</span></label><input id="public-destination" name="destination" required autocomplete="off" placeholder="Public place or address"></div><div class="field"><label for="public-origin-pin">Public origin pin <span class="optional">optional</span></label><input id="public-origin-pin" autocomplete="off" placeholder="Latitude, longitude"></div><div class="field"><label for="public-destination-pin">Public destination pin <span class="optional">optional</span></label><input id="public-destination-pin" autocomplete="off" placeholder="Latitude, longitude"></div></div>
+<div class="public-actions"><button type="submit" class="secondary">Open address route <span aria-hidden="true">↗</span></button><button type="button" class="secondary" id="open-pins">Open pin route <span aria-hidden="true">↗</span></button><button type="button" id="public-compare" hidden>Compare with Google</button></div><p id="google-status" class="hint">Checking optional Google comparison…</p></form>
+<p id="public-error" class="error" role="alert" hidden></p><div id="public-results" class="results" aria-live="polite" aria-atomic="true"></div>
+</section>
+<footer class="checker-footer">Route estimates are for checking mileage. Review the locations and route before using the result.</footer>
+</main></body></html>

@@ -100,8 +100,9 @@ points marked *(unverified)* come from search snippets only.
   takes `finishing_unallocate_bookings`. Either can take a carer off live bookings, so
   even "harmless" writes can disturb the rota. Another reason we stay read only.
 - **Internal v1 API:** CareLineLive's own apps use it, but the docs say it is internal
-  with no stability guarantees. We do not build on it. Ask CareLineLive whether booking
-  read and allocation endpoints are planned.
+  with no stability guarantees. We do not build on it. **Answered 2026-12-11:** CareLineLive
+  support says no booking, visit or timesheet endpoints are planned (see "Support answers
+  (2026-12-11)" below).
 
 ### Live check on Loidis's account (2026-11-16)
 
@@ -283,8 +284,10 @@ totals only.
 - **Carers working:** 21 carers worked that week (Continuity and Mileage agree), against
   27 carers in the API.
 - **No compatibility, schedule or rounds export:** no report or export lists carer
-  compatibility rules, client schedule entries or rounds. That data must come from the
-  coordinator or CareLineLive (added to the "ask CareLineLive" item).
+  compatibility rules, client schedule entries or rounds. **Confirmed by CareLineLive
+  support (2026-12-11):** no such exports exist; support offered to raise it as product
+  feedback (see "Support answers (2026-12-11)" below). Until then that data must come
+  from the coordinator.
 - **Availability seems to be held outside CareLineLive** (our inference: the Carer
   Availability report is empty, and the user says bookings are generated once
   availability is known). The engine's availability input must come from the
@@ -300,13 +303,26 @@ totals only.
   coordinator drags each round onto its carer: one drag per carer per day instead of
   one per visit, then preview and save as usual. Creating rounds is a write, so it
   needs the user's explicit approval first (`CLAUDE.md` rule 2).
-- CareLineLive takes API feature requests; we can ask for booking read and allocation
-  endpoints, and for a way to export carer compatibility rules, client schedule entries
-  and rounds.
+- **Support answers (2026-12-11):** no booking, visit or timesheet endpoints are
+  planned, so exports stay our only source. Support offered to raise an export of carer
+  compatibility rules and client schedules as product feedback; our reply is pending.
 - **When the engine runs (user, 2026-11-16):** the coordinator generates the next
   bookings once they know staff availability; there is no fixed day. The engine runs
   after bookings are generated and before they are published, triggered by the
   coordinator rather than on a weekly slot.
+
+### Support answers (2026-12-11)
+
+CareLineLive support replied to our questions on 2026-12-11. Recorded close to their
+wording.
+
+| Topic | Answer | What it means for us |
+|---|---|---|
+| Mileage report | Gives totals per period only; no per-day export. The **Visit Financials** report shows mileage payments per visit and per day, which is the closest available | Use Visit Financials for per-visit, per-day mileage. Its columns are not yet seen: to check with a sample export |
+| "Booked" vs "Payable" miles | "Booked" miles include all mileage, including to and from home. What counts as "Payable" depends on each carer's contract mileage settings (visible in the carer contract) | Booked and Payable differ by design. See `PAYROLL_MILEAGE_PLAN.md` and `OPEN_QUESTIONS.md` |
+| Actual check-in and check-out | Use the **Visit Times** report | It has no booking ID (our earlier check), so joins are by carer, client, date and start time. Keep that caveat |
+| API | No planned development of booking, visit or timesheet endpoints. Only static data is available through the API ([API docs](https://api.docs.carelinelive.com/)) | Exports remain our only source of bookings, visits, actual times and mileage |
+| Client schedules and carer-client compatibility rules | No exports exist. Support offered to raise it as product feedback | Pending our reply. Until then the coordinator is the source |
 
 ## Things to align in our engine (next)
 
