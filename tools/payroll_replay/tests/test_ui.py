@@ -194,3 +194,20 @@ def test_compare_in_ui(server):
     finally:
         s2.shutdown()
         s2.server_close()
+
+
+def test_origin_check_and_referrer_policy(server):
+    srv, inputs = server
+    from urllib.parse import urlencode
+    own = "http://127.0.0.1:%d" % srv.server_port
+    body = urlencode({"csrf": srv.csrf})
+    st, _, r = req(srv, "POST", "/run", body, headers={"Origin": own})
+    assert st != 403
+    assert r.getheader("Referrer-Policy") == "same-origin"
+    for bad in ("null", "http://evil.example"):
+        st, text, r = req(srv, "POST", "/run", body, headers={"Origin": bad})
+        assert st == 403 and "Cross-origin" in text
+        assert r.getheader("Referrer-Policy") == "same-origin"
+    st, page, r = req(srv, "GET", "/")
+    assert r.getheader("Referrer-Policy") == "same-origin"
+    assert 'name="referrer" content="same-origin"' in page

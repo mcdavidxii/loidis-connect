@@ -436,7 +436,7 @@ def page(title: str, body: str, st: State, active: str = "", guide: Optional[str
     body = body.replace("<table", '<div class="table-wrap" tabindex="0"><table').replace("</table>", "</table></div>")
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{e(title)} · Payroll</title>'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/static/app.css"></head><body>'
+            '<meta name="referrer" content="same-origin"><link rel="stylesheet" href="/static/app.css"></head><body>'
             '<aside class="sidebar"><div class="brand">Loidis Connect<small>Payroll</small></div>'
             '<button class="menu-toggle secondary" type="button" hidden aria-controls="review-nav" aria-expanded="false">Review steps</button>'
             f'<nav id="review-nav" aria-label="Payroll">{nav}</nav><p class="storage">{storage}</p></aside>'
@@ -1482,7 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; "
