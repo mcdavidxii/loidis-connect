@@ -1,5 +1,6 @@
 "use client";
 
+import { IconSparkles } from "./icons";
 import { useMemo, useRef, useState } from "react";
 import { suggestScheduleChanges } from "@/lib/api";
 import { DAY_SHORT, endTime } from "@/lib/schedules";
@@ -72,6 +73,7 @@ export function ScheduleSuggestionsPanel({ labelOf }: { labelOf: (c: { id: strin
   return (
     <Section
       title="Suggestions from the real week"
+      icon={<IconSparkles />}
       info="Compares one real week of bookings with the saved schedules and lists what is missing or different. Nothing changes until you tick suggestions and apply them."
     >
       {learnedDiff.length > 0 && (

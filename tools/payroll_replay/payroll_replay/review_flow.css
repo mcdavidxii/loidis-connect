@@ -1,0 +1,6 @@
+/* Final review and shared step pieces. */
+.final-note { font-size: 13px; margin: 8px 0 }
+.final-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0 }
+.status-icon { display: inline-grid; place-items: center; width: 20px; height: 20px; vertical-align: -4px; margin-right: 6px }
+.status-icon.ok { color: var(--ok) } .status-icon.warn { color: var(--warn) } .status-icon.bad { color: var(--bad) }
+.status-icon .i { width: 18px; height: 18px }

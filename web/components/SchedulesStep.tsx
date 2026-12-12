@@ -8,10 +8,10 @@ import { niceDate } from "@/lib/time";
 import { DAYS, DAY_LABELS, type CarerLink, type ClientSchedule, type DayKey, type LearnedTimes, type ObservedStartTime, type ScheduleFlag, type ScheduleVisit } from "@/lib/types";
 import { useApp } from "./AppProvider";
 import { ScheduleSuggestionsPanel } from "./ScheduleSuggestions";
-import { IconAdd, IconClose, IconCheck, IconDelete, IconDemo, IconDoubleUp, IconChanged, IconRefresh, IconSearch, IconUpload, IconWarning } from "./icons";
+import { IconAdd, IconChanged, IconCheck, IconClose, IconDelete, IconDemo, IconDoubleUp, IconNext, IconRefresh, IconSchedule, IconSearch, IconSparkles, IconUpload, IconWarning } from "./icons";
 import { TYPES, typeKey, typeStyle } from "./rosterShared";
 import { VisitTimesPreview } from "./VisitTimesPreview";
-import { Avatar, Badge, Button, Notice, PageHeader, Section, Segmented, inputCls } from "./ui";
+import { Avatar, Badge, Button, Notice, PageHeader, Section, Segmented, inputCls, tableCls, tdCls, thCls } from "./ui";
 
 const BOOKING_TYPES = ["Morning Visit", "Medication Call", "Lunch Visit", "Tea Visit", "Bed Visit", "Night Check"];
 type StatusFilter = "all" | "check" | "confirmed" | "none" | "flags" | "adjusted" | "evidence";
@@ -137,7 +137,7 @@ function TimeRow({ label, name, type, start, end, onChange, readOnly, original }
         <p className="mt-1 text-muted">{start}–{end} (not found in the schedules, so it cannot be edited here)</p>
       ) : (
         <>
-          <div className="mt-1.5 grid grid-cols-2 gap-2">
+          <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="block text-xs text-muted">
               Start
               <input type="time" required aria-label={`${label} start time`} className={`${inputCls} mt-0.5 w-full`} value={start} onChange={(e) => edit("start", e.target.value)} />
@@ -769,7 +769,7 @@ function EditVisitTime({ clientId, check, visit, day, initialStart, note, onSave
       }}>
         <h3 className="text-base">Edit visit time</h3>
         <p className="my-2 text-sm text-muted">{DAY_LABELS[day]} · {visit.booking_type} · {lengthText(visit.duration_min)}</p>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-3">
           <label className="block text-sm font-semibold">
             Start
             <input autoFocus required name="start" type="time" className={`${inputCls} mt-1 w-full`} value={start} onChange={(e) => edit("start", e.target.value)} />
@@ -872,7 +872,7 @@ function EditDrawer({
   const invalid = visits.some((v) => v.days.length === 0 || !v.start || v.duration_min < 5);
 
   return (
-    <aside role="dialog" aria-modal="false" aria-label={`${initial?.visits.length ? "Edit" : "Add"} schedule for ${clientRef}`} className="fixed bottom-4 right-4 top-4 z-40 w-[28rem] overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-2xl">
+    <aside role="dialog" aria-modal="false" aria-label={`${initial?.visits.length ? "Edit" : "Add"} schedule for ${clientRef}`} className="fixed bottom-4 right-4 top-4 z-40 w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-2xl">
       <div className="mb-3 flex items-start justify-between gap-2">
         <div>
           <h3 className="text-base">{initial?.visits.length ? "Edit schedule" : "Add schedule"}</h3>
@@ -894,7 +894,7 @@ function EditDrawer({
               </button>
             </div>
             <DayChips value={v.days} onChange={(days) => patch(v.id, { days })} />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-3">
               <label className="block text-sm">
                 <span className="mb-1 block text-xs text-muted">Start</span>
                 <input type="time" className={`${inputCls} w-full`} value={v.start} onChange={(e) => patch(v.id, { start: e.target.value })} />
@@ -1371,12 +1371,13 @@ export function SchedulesStep() {
             )}
             <Button variant="primary" onClick={() => app.setStep("run")}>
               Continue to Plan
+              <IconNext aria-hidden className="h-3.5 w-3.5" />
             </Button>
           </>
         }
       />
 
-      <Section title="Learn from past bookings">
+      <Section title="Learn from past bookings" icon={<IconSparkles />}>
         <div className="grid gap-3 md:grid-cols-2">
           <FilePicker id="learn-bookings" title="Bookings CSVs" hint="Several past weeks, from Reports > Bookings (one file per week)." multiple onFiles={(f) => void addFiles(f)} />
           <FilePicker id="learn-clients" title="Client list CSV (optional)" hint="From CareLineLive. Adds client names for this session and helps spot changed schedules and suspended clients." onFiles={(f) => setClientList(f[0])} />
@@ -1502,6 +1503,7 @@ export function SchedulesStep() {
 
       <Section
         title="Weekly pattern"
+        icon={<IconSchedule />}
         actions={
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-xs text-muted">
@@ -1773,11 +1775,11 @@ export function SchedulesStep() {
             </p>
           )}
           <div className="relative max-h-[300px] overflow-auto">
-            <table className="w-full text-left text-sm">
+            <table className={tableCls}>
               <thead>
                 <tr>
                   {["Client", "Date", "Time", "Length", "Type"].map((h) => (
-                    <th key={h} scope="col" className="sticky top-0 border-b border-line bg-surface px-3 py-2 text-xs font-semibold text-muted">
+                    <th key={h} scope="col" className={`sticky top-0 ${thCls}`}>
                       {h}
                     </th>
                   ))}
@@ -1786,18 +1788,18 @@ export function SchedulesStep() {
               <tbody>
                 {shownOneOffs.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-3 py-3 text-muted">
+                    <td colSpan={5} className={`${tdCls} text-muted`}>
                       No one-off visits match the current search and branch.
                     </td>
                   </tr>
                 )}
                 {shownOneOffs.map((o, i) => (
                   <tr key={i}>
-                    <td className="border-b border-line px-3 py-2">{names.get(o.client_id) || o.client_ref || clients.find((c) => c.id === o.client_id)?.ref || o.client_id}</td>
-                    <td className="border-b border-line px-3 py-2">{niceDate(o.date)}</td>
-                    <td className="border-b border-line px-3 py-2">{o.start}</td>
-                    <td className="border-b border-line px-3 py-2">{lengthText(o.duration_min)}</td>
-                    <td className="border-b border-line px-3 py-2">{o.booking_type}</td>
+                    <td className={tdCls}>{names.get(o.client_id) || o.client_ref || clients.find((c) => c.id === o.client_id)?.ref || o.client_id}</td>
+                    <td className={tdCls}>{niceDate(o.date)}</td>
+                    <td className={tdCls}>{o.start}</td>
+                    <td className={tdCls}>{lengthText(o.duration_min)}</td>
+                    <td className={tdCls}>{o.booking_type}</td>
                   </tr>
                 ))}
               </tbody>

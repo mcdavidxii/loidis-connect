@@ -1,11 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { fetchSample, syncFromCareLineLive } from "@/lib/api";
 import { mergeSync } from "@/lib/settings";
 import { useApp } from "./AppProvider";
-import { IconClose, IconDemo, IconRefresh, IconSync, IconUpload } from "./icons";
-import { Button, Notice, PageHeader, Section, inputCls } from "./ui";
+import { IconCarer, IconClient, IconClose, IconDemo, IconDoubleUp, IconFileSheet, IconNext, IconOk, IconRefresh, IconStatBookings, IconStatUnallocated, IconSync, IconUpload } from "./icons";
+import { Button, Notice, PageHeader, Section, StatCard, inputCls } from "./ui";
 
 function DropZone({
   id,
@@ -151,14 +151,14 @@ export function UploadStep() {
     }
   }
 
-  const stats: [string, number][] = info
+  const stats: { label: string; value: number; icon: ReactNode; tone?: "warn"; sub?: string }[] = info
     ? [
-        ["Visits", info.visits],
-        ["Clients", info.clients],
-        ["Carers allocated", info.carers],
-        ["Double-ups", info.doubleUps],
-        ["Unallocated", info.unallocated],
-        ["Cancelled (ignored)", info.cancelled],
+        { label: "Visits", value: info.visits, icon: <IconStatBookings />, sub: info.firstDate ? `Week starting ${info.firstDate}` : undefined },
+        { label: "Clients", value: info.clients, icon: <IconClient /> },
+        { label: "Carers allocated", value: info.carers, icon: <IconCarer /> },
+        { label: "Double-ups", value: info.doubleUps, icon: <IconDoubleUp /> },
+        { label: "Unallocated", value: info.unallocated, icon: <IconStatUnallocated />, tone: info.unallocated > 0 ? "warn" : undefined },
+        { label: "Cancelled", value: info.cancelled, icon: <IconClose />, sub: "Ignored" },
       ]
     : [];
 
@@ -177,13 +177,14 @@ export function UploadStep() {
             )}
             <Button variant="primary" onClick={() => app.setStep("settings")}>
               Continue
+              <IconNext aria-hidden className="h-3.5 w-3.5" />
             </Button>
           </>
         }
       />
       {sampleError && <Notice tone="bad" title={sampleError} />}
 
-      <div className="mb-8 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-8 grid gap-3 md:grid-cols-2 desk:grid-cols-4">
         <DropZone
           id="bookings-file"
           title="Bookings CSV"
@@ -239,33 +240,32 @@ export function UploadStep() {
       )}
 
       {info && (
-        <Section title="Bookings file">
-          <dl className="flex flex-wrap gap-x-8 gap-y-2">
-            {stats.map(([k, v]) => (
-              <div key={k}>
-                <dt className="text-xs text-muted">{k}</dt>
-                <dd className="text-base font-semibold">{v}</dd>
-              </div>
+        <section aria-label="Bookings file">
+          <div className="mb-4 grid gap-4 md:grid-cols-2 desk:grid-cols-3">
+            {stats.map((st) => (
+              <StatCard key={st.label} icon={st.icon} label={st.label} value={st.value} sub={st.sub} tone={st.tone} />
             ))}
-            {info.firstDate && (
-              <div>
-                <dt className="text-xs text-muted">Week starting</dt>
-                <dd className="text-base font-semibold">{info.firstDate}</dd>
+          </div>
+          <Section title="File check" icon={<IconFileSheet />}>
+            {info.problems.length === 0 ? (
+              <p className="flex items-center gap-2 text-ok">
+                <IconOk aria-hidden className="h-4 w-4" />
+                No problems found in the file.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {info.problems.map((p) => (
+                  <Notice key={p} tone="bad" title={p} />
+                ))}
               </div>
             )}
-          </dl>
-          <div className="mt-3 space-y-2">
-            {info.problems.length === 0 ? (
-              <p className="text-sm text-ok">No problems found in the file.</p>
-            ) : (
-              info.problems.map((p) => <Notice key={p} tone="bad" title={p} />)
-            )}
-          </div>
-        </Section>
+          </Section>
+        </section>
       )}
 
       <Section
         title="CareLineLive"
+        icon={<IconSync />}
         info="Reads carers, clients, addresses, teams, transport types and leave. Read-only: nothing is written to CareLineLive."
         actions={
           <Button onClick={runSync} disabled={syncing}>

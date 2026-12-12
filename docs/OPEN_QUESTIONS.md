@@ -6,7 +6,11 @@ Tick items off and record answers in `DECISIONS.md` where they lead to a decisio
 
 - [ ] Screenshots (names blurred): rota day and week view, assigning a visit, a client's
       package/hours page, a carer profile, travel and mileage settings, the Reports menu
-- [ ] Which exports exist (rota/visits, clients, carers, timesheets) and in what format
+- [x] Which exports exist (rota/visits, clients, carers, timesheets) and in what format.
+      **Answered 2026-12-11 (CareLineLive support):** exports only, no booking API. Bookings
+      CSV, Visit Financials (per-visit mileage), Visit Times (actual times) and the Mileage
+      report (period totals). No exports for client schedules or compatibility rules. See
+      `CARELINELIVE.md`. Still to see: Visit Financials columns (needs a sample export)
 - [x] Is there an API? **Yes, but no bookings endpoints** (see `CARELINELIVE.md`)
 - [x] Ask CareLineLive support to enable API access for Loidis. **Enabled; token works** (read-only check 2026-11-16)
 - [ ] Which export or report lists bookings **with booking IDs**, carers and times?
@@ -41,7 +45,9 @@ Tick items off and record answers in `DECISIONS.md` where they lead to a decisio
       visits must come from an export; completions are for history and continuity only
 - [ ] Create a dedicated view-only CareLineLive user and replace the API token with one
       created from it
-- [ ] Ask CareLineLive whether booking read and allocation endpoints are planned
+- [x] Ask CareLineLive whether booking read and allocation endpoints are planned.
+      **No** (2026-12-11, CareLineLive support): no booking, visit or timesheet endpoints
+      are planned; only static data is available via the API
 - [ ] How Loidis uses carer compatibility today (Warn / Exclude / Preferred / Only)
 - [ ] Are regular carers set on client schedule entries, or allocated each week?
 - [ ] Do clients have multi-week schedules (week 1 / week 2)?
@@ -56,20 +62,32 @@ Tick items off and record answers in `DECISIONS.md` where they lead to a decisio
 - [ ] How do you see which clients are short of hours today?
 - [ ] Do carers have fixed areas or rounds?
 - [ ] How many visits need two carers?
-- [ ] Is travel time paid, and how is it calculated?
+- [x] Is travel time paid, and how is it calculated? **No**, travel time is not paid (user, 2026-12-12)
 - [ ] Number of active clients, carers, and visits per week
 - [ ] How many carers drive vs walk or use buses?
 
 ## Rota rules (engine settings to confirm)
 
 - [ ] Carer pay rate (engine assumes £12.71/h)
-- [x] Is travel time between visits paid? **Yes** (2026-11-15)
+- [x] Is travel time between visits paid? **No** (user, 2026-12-12; corrects the
+      "Yes" of 2026-11-15, which November 2026 payroll and CareLineLive's 0 payable
+      travel time did not support)
+  - The rota engine still assumes travel time is paid (`travel_time_paid` defaults to
+    true and the Loidis settings file leaves it unset). Setting it to false changes how
+    the engine weighs travel against mileage: to decide before changing it.
+  - Payroll still runs a minimum-wage check that counts visit-to-visit travel time
+    (arithmetic only; the rule to confirm against GOV.UK guidance).
 - [ ] Mileage rate per mile (engine assumes 45p) and does it include the first and last
       trip from and to home?
+  - 2026-12-11 (CareLineLive support): CareLineLive "Booked" miles include home legs;
+    "Payable" depends on carer contract mileage settings. November 2026 payroll used
+    Booked. Should home legs be paid? **No** (owner, 2026-12-12). Still to confirm with
+    the office whether November's Booked-mile payments included them.
 - [x] Night shifts are **sleep-ins** (2026-11-15)
 - [x] Sleep-ins count towards carers' hours in full (CareLineLive shows a 10 h block in
       the carer's total) (2026-11-15)
-- [ ] Sleep-in pay (flat rate or hourly): for the payroll module
+- [x] Sleep-in pay (flat rate or hourly): **flat £60 a night** (November 2026 payroll);
+      whether time woken during a sleep-in is paid on top is still open
 - [ ] Rest needed after a sleep-in (engine: 11 hours)?
 - [x] Late shift followed by an early shift: **allowed** (2026-11-15)
 - [ ] Breaks: is a meal break required on long shifts?

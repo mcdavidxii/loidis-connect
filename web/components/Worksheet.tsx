@@ -6,7 +6,7 @@ import { hhmm, niceDate } from "@/lib/time";
 import { buildWorksheet, type AllocRow, type ChangeRow, type NoteRow, type UnallocatedRow } from "@/lib/worksheet";
 import { DAYS, DAY_LABELS, type RunResult } from "@/lib/types";
 import { IconCopy, IconUnallocated } from "./icons";
-import { Badge, tdCls, thCls } from "./ui";
+import { Badge, tableCls, tdCls, thCls } from "./ui";
 
 function CopyId({ id }: { id: string }) {
   const [copied, setCopied] = useState(false);
@@ -186,7 +186,7 @@ function ChangeSections({ rows, done, onToggle }: { rows: ChangeRow[]; done: Set
           <h4 className="mb-1 text-sm">
             Give to <span className="font-semibold">{carer}</span> <span className="text-xs text-muted">({list.filter((r) => done.has(r.key)).length} of {list.length} done)</span>
           </h4>
-          <table className="w-full border-collapse text-left text-sm">
+          <table className={tableCls}>
             <thead>
               <tr>
                 <th scope="col" className={`${thCls} w-8`}><span className="sr-only">Done</span></th>
@@ -244,7 +244,7 @@ function AllocSections({ rows, done, onToggle }: { rows: AllocRow[]; done: Set<s
           <h4 className="mb-1 text-sm">
             <span className="font-semibold">{carer}</span> <span className="text-xs text-muted">({list.filter((r) => done.has(r.key)).length} of {list.length} done)</span>
           </h4>
-          <table className="w-full border-collapse text-left text-sm">
+          <table className={tableCls}>
             <thead>
               <tr>
                 <th scope="col" className={`${thCls} w-8`}><span className="sr-only">Done</span></th>
@@ -292,7 +292,7 @@ function NotesBlock({ rows }: { rows: NoteRow[] }) {
   return (
     <details className="mb-5 text-sm">
       <summary className="cursor-pointer font-semibold">No edit needed ({rows.length})</summary>
-      <table className="mt-2 w-full border-collapse text-left text-sm">
+      <table className={`${tableCls} mt-2`}>
         <thead>
           <tr>
             <th scope="col" className={thCls}>Carer</th>

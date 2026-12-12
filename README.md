@@ -30,6 +30,10 @@ with the coordinator always approving the result.
 
 Phases and priorities: [`docs/SCOPE.md`](docs/SCOPE.md).
 
+Use the [local mileage checker](docs/MILEAGE_CHECK.md) to compare two saved CareLineLive address pins with a road distance or a recorded mileage figure.
+
+The [local payroll replay](tools/payroll_replay/README.md) rebuilds a payroll period's draft figures from CareLineLive exports. The browser UI keeps changes and reports in memory until the local server stops. Use `--file-mode` for local CSV writes.
+
 ## Repository layout
 
 ```
@@ -40,6 +44,8 @@ docs/
   CARELINELIVE.md     How CareLineLive's rota and API work, and what that means for us
   SCOPE.md            Features and phases (MVP, Phase 2, Phase 3)
   ROTA_ENGINE.md      How the rota auto-generator works
+  PAYROLL_MILEAGE_PLAN.md  Payroll and mileage plan (local draft available, shared workflow pending)
+  PAYROLL_ENGINE.md        Payroll engine design: actions, proposals, build steps and local implementation
   COMPLIANCE.md       Compliance checklist and where to do each item
   OPEN_QUESTIONS.md   What we still need from the client
   DECISIONS.md        Decision log

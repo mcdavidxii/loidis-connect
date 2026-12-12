@@ -1,21 +1,21 @@
 @import "tailwindcss";
 
 /*
-  Design system (single source). Soft blue-grey page, white rounded panels (12px) with a very
-  soft shadow, one calm blue accent for primary actions, selected navigation and focus,
-  semantic colours only for status as soft tints. Booking-type colours exist only inside the
-  roster. Type: system stack, 14px body, 12px meta, 16px section titles, 20px page titles,
-  weights 400 and 600 only. Spacing on a 4/8px scale, 1px borders.
+  Design system (single source), see docs/design/UI_DIRECTION.md. Cool grey canvas, white cards
+  with a 1px border and 14px radius (no heavy shadows), brand teal for primary actions, the
+  current navigation item and focus, semantic colours only for status as soft tints.
+  Booking-type colours exist only inside the roster. Type: system stack, 14px body.
 */
 @theme {
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 
   --color-ink: #0f172a;
   --color-muted: #64748b;
-  --color-line: #e2e8f0;
-  --color-canvas: #eef2f8;
+  --color-line: #e5e9f0;
+  --color-canvas: #f4f6f9;
   --color-surface: #ffffff;
-  --color-hover: #f1f5f9;
+  --color-hover: #f6f8fb;
+  --color-head: #fafbfc;
 
   --color-brand: #0f7b6c;
   --color-brand-strong: #0b6457;
@@ -24,16 +24,17 @@
   --color-ok: #15803d;
   --color-ok-soft: #ecfdf3;
   --color-warn: #a16207;
-  --color-warn-soft: #fff8e1;
+  --color-warn-soft: #fff6db;
   --color-bad: #b91c1c;
-  --color-bad-soft: #fef0f0;
+  --color-bad-soft: #fdeeee;
   --color-info: #1d4ed8;
   --color-info-soft: #eaf1ff;
 
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
-  --shadow-panel: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.05);
+  --breakpoint-desk: 75rem;
+
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
 }
 
 html,
@@ -46,10 +47,19 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+fieldset {
+  min-width: 0;
+}
+
 h1,
 h2,
 h3 {
   font-weight: 600;
+}
+
+h1 {
+  font-weight: 650;
+  letter-spacing: -0.4px;
 }
 
 :focus-visible {
@@ -104,8 +114,38 @@ svg.lucide {
 
 .panel {
   background: var(--color-surface);
+  border: 1px solid var(--color-line);
   border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-panel);
+}
+
+.data-table tbody tr:hover > td {
+  background: var(--color-hover);
+}
+.data-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+/* Below 768px wide tables scroll sideways inside their card, first column pinned. */
+@media screen and (max-width: 767px) {
+  .data-table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .data-table th:first-child,
+  .data-table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--color-surface);
+  }
+  .data-table th:first-child {
+    background: var(--color-head);
+    z-index: 2;
+  }
+  .panel {
+    min-width: 0;
+  }
 }
 
 /* Long lists scroll inside their panel with a sticky header. */
@@ -113,7 +153,7 @@ svg.lucide {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--color-surface);
+  background: var(--color-head);
 }
 
 /* Export screen: the worksheet prints by default; "Print this view" prints only the preview. */
@@ -125,7 +165,7 @@ svg.lucide {
     display: none !important;
   }
   body[data-print="preview"] .preview-wrap {
-    box-shadow: none;
+    border: 0;
     zoom: 0.8;
   }
 }

@@ -61,7 +61,7 @@ once the engine is proven.
    (`engine/`, `viewer/`).
 4. **Decision 2:** coordinator tries it on real data. If it saves time, build the chosen
    stage properly, with logins, security and the compliance items.
-5. Next module: mileage and payroll export.
+5. Next module: mileage and payroll export. See the [implementation plan for review](PAYROLL_MILEAGE_PLAN.md).
 
 ## Next steps (as of 2026-11-16)
 

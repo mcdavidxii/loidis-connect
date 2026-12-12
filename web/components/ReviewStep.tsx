@@ -4,24 +4,7 @@ import { addDays, hhmm, niceDate } from "@/lib/time";
 import { DAYS, DAY_LABELS, type Change, type DraftCheck, type FillCheck, type ReportMetrics, type RunResult, type TimeNote } from "@/lib/types";
 import { plainNotice, plainReason, plainWarning } from "@/lib/warnings";
 import { useApp } from "./AppProvider";
-import {
-  IconArrowDown,
-  IconArrowRight,
-  IconArrowUp,
-  IconEqual,
-  IconInfo,
-  IconLock,
-  IconStatBookings,
-  IconStatContinuity,
-  IconStatHours,
-  IconStatMiles,
-  IconStatMoved,
-  IconStatSpread,
-  IconStatTravel,
-  IconStatUnallocated,
-  IconUnallocated,
-  IconWarning,
-} from "./icons";
+import { IconArrowDown, IconArrowRight, IconArrowUp, IconEqual, IconInfo, IconListChecks, IconLock, IconMoved, IconSchedule, IconStatBookings, IconStatContinuity, IconStatHours, IconStatMiles, IconStatMoved, IconStatSpread, IconStatTravel, IconStatUnallocated, IconUnallocated, IconWarning } from "./icons";
 import { QualityCheck } from "./QualityCheck";
 import { Roster } from "./Roster";
 import { downloadText } from "./SettingsStep";
@@ -105,18 +88,18 @@ function Overview({ result }: { result: RunResult }) {
   const ic = "h-5 w-5";
   return (
     <section aria-label="Overview" className="mb-6">
-      <h2 className="mb-3 text-base">{"Suggested rota compared with your rota"}</h2>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <h2 className="mb-3 flex items-center gap-2 text-[15px]"><IconStatSpread aria-hidden className="h-[18px] w-[18px] text-brand" />Suggested rota compared with your rota</h2>
+      <div className="grid gap-4 md:grid-cols-2 desk:grid-cols-4">
         <StatPanel icon={<IconStatBookings aria-hidden className={ic} />} label="Bookings filled" value={`${e.filled} of ${e.visits}`} sub={`Your rota ${c.filled}`}>
           <Delta engine={e.filled} current={c.filled} good="up" />
         </StatPanel>
-        <StatPanel icon={<IconStatUnallocated aria-hidden className={ic} />} label="Unallocated" value={e.unfilled} sub={`Your rota ${c.unfilled}`}>
+        <StatPanel icon={<IconStatUnallocated aria-hidden className={ic} />} label="Unallocated" tone="warn" value={e.unfilled} sub={`Your rota ${c.unfilled}`}>
           <Delta engine={e.unfilled} current={c.unfilled} good="down" />
         </StatPanel>
-        <StatPanel icon={<IconStatTravel aria-hidden className={ic} />} label="Travel time" value={`${e.travel_hours} h`} sub={`Your rota ${c.travel_hours} h`}>
+        <StatPanel tone="info" icon={<IconStatTravel aria-hidden className={ic} />} label="Travel time" value={`${e.travel_hours} h`} sub={`Your rota ${c.travel_hours} h`}>
           <Delta engine={e.travel_hours} current={c.travel_hours} good="down" unit=" h" dp={1} />
         </StatPanel>
-        <StatPanel icon={<IconStatMiles aria-hidden className={ic} />} label="Miles" value={e.miles} sub={`Your rota ${c.miles}`}>
+        <StatPanel tone="info" icon={<IconStatMiles aria-hidden className={ic} />} label="Miles" value={e.miles} sub={`Your rota ${c.miles}`}>
           <Delta engine={e.miles} current={c.miles} good="down" dp={1} />
         </StatPanel>
         <StatPanel icon={<IconStatContinuity aria-hidden className={ic} />} label="Visits by a familiar carer" value={pct(e)} sub={`Your rota ${pct(c)}`}>
@@ -170,6 +153,7 @@ function StartingCoverage({ result }: { result: RunResult }) {
   return (
     <Section
       title="Starting rota coverage"
+      icon={<IconListChecks />}
       actions={<Button onClick={() => downloadText(
         JSON.stringify({ coverage_check: coverage, run_record: record }, null, 2),
         "loidis-coverage-check.json", "application/json",
@@ -242,7 +226,7 @@ function Unallocated({ result }: { result: RunResult }) {
   const nm = nameMap(result);
   const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   return (
-    <Section title={`Unallocated bookings (${rows.length})`}>
+    <Section title={`Unallocated bookings (${rows.length})`} icon={<IconUnallocated />}>
       {rows.length === 0 ? (
         <p className="text-sm text-muted">Every booking has a carer.</p>
       ) : (
@@ -408,6 +392,7 @@ function Changes({ result }: { result: RunResult }) {
     <>
       <Section
         title={`Suggested changes to make in CareLineLive (${result.changes.length})`}
+        icon={<IconListChecks />}
         info={`A change is only suggested if it saves enough to be worth making by hand (about £${((result.change_cost_pence ?? 0) / 100).toFixed(0)}, or roughly ${Math.round((result.change_cost_pence ?? 0) / 21)} minutes of paid time).`}
       >
         {s && (
@@ -464,12 +449,12 @@ function DraftCheckPanel({ check }: { check: DraftCheck }) {
     { key: "retimed", title: "New time", help: "In both, at a different time", items: check.retimed },
   ];
   return (
-    <Section title="Changes since the draft">
+    <Section title="Changes since the draft" icon={<IconMoved />}>
       <p className="mb-4 text-sm text-muted">
         <span className="font-semibold text-ink">{check.matched}</span> visits are the same as in the draft.{" "}
         {check.added.length} added, {check.removed.length} removed, {check.retimed.length} with a new time (more than {check.tolerance_minutes} min different).
       </p>
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid gap-4 desk:grid-cols-3">
         {tables.map((t) => (
           <div key={t.key} className="min-w-0">
             <h3 className="text-sm">
@@ -526,7 +511,7 @@ function HandoffIssues({ result }: { result: RunResult }) {
   );
   if (!issues.length) return null;
   return (
-    <Section title="Changes need coordinator review">
+    <Section title="Changes need coordinator review" icon={<IconWarning />}>
       <Notice tone="warn" title="Some bookings need a decision before the changes can be applied">
         Review the affected bookings and resolve the issues below before using the export to update the rota.
       </Notice>
@@ -561,7 +546,7 @@ function ExpiryVerification({ result }: { result: RunResult }) {
   );
   if (!affected.length) return null;
   return (
-    <Section title="Expiry checks need verification">
+    <Section title="Expiry checks need verification" icon={<IconWarning />}>
       <Notice tone="warn" title={`${affected.length} suggested assignment${affected.length === 1 ? "" : "s"} with missing expiry checks`}>
         DBS or training expiry dates are missing, so those rules were not checked for the assignments below. Verify the records and update Settings before approving these suggestions.
       </Notice>
@@ -648,7 +633,7 @@ export function ReviewStep() {
       <StartingCoverage result={result} />
       <ExpiryVerification result={result} />
 
-      <Section title="Roster">
+      <Section title="Roster" icon={<IconSchedule />}>
         <Roster reports={result.teams} changes={result.changes} />
       </Section>
 

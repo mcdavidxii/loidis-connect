@@ -7,6 +7,13 @@
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
+  Bell,
+  Circle,
+  Ellipsis,
+  ExternalLink,
+  SlidersHorizontal,
+  Wallet,
   ArrowDown,
   ArrowLeftRight,
   ArrowRight,
@@ -35,6 +42,7 @@ import {
   Maximize2,
   Minimize2,
   Lock,
+  Menu,
   Pencil,
   Play,
   Plus,
@@ -113,3 +121,15 @@ export const IconStatHours = Clock;
 export const IconStatSpread = BarChart3;
 export const IconStatMoved = ArrowLeftRight;
 export const IconStatUnallocated = AlertCircle;
+
+// Shell and design-direction additions
+export const IconBack = ArrowLeft;
+export const IconBell = Bell;
+export const IconMore = Ellipsis;
+export const IconExternal = ExternalLink;
+export const IconSliders = SlidersHorizontal;
+export const IconPayroll = Wallet;
+export const IconPending = Circle;
+export const IconRota = CalendarDays;
+export const IconCalendar = CalendarRange;
+export const IconMenu = Menu;

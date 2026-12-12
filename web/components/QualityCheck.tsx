@@ -5,7 +5,7 @@ import { checkVisitTimes } from "@/lib/api";
 import { niceDate } from "@/lib/time";
 import { DAY_LABELS, type DayKey, type QualityGroup, type QualityPunctuality, type QualityResult } from "@/lib/types";
 import { useApp } from "./AppProvider";
-import { IconUpload } from "./icons";
+import { IconTimeCritical, IconUpload } from "./icons";
 import { Button, Notice, Section, tableCls, tdCls, thCls } from "./ui";
 
 const pc = (n: number, d: number) => (d ? `${Math.round((100 * n) / d)}%` : "-");
@@ -92,6 +92,7 @@ export function QualityCheck() {
   return (
     <Section
       title="Check against actual times"
+      icon={<IconTimeCritical />}
       info="Upload the CareLineLive Visit Times report (xlsx) for a week. It shows how the visits actually went against the booked times. Only counts and times are shown; nothing is changed."
     >
       <div className="flex flex-wrap items-center gap-3">
@@ -142,7 +143,7 @@ export function QualityCheck() {
               <p>Of {r.plan.visits_with_arrival} carer visits with a check-in: the planned carer {r.plan.same_carer}, a different carer {r.plan.different_carer}, no matching booking {r.plan.no_plan_found}.</p>
             </div>
           )}
-          <div className="grid gap-6 lg:grid-cols-2">
+          <div className="grid gap-6 desk:grid-cols-2">
             <Table title="By branch" rows={r.by_team} label={(k) => k} />
             <Table title="By time of day" rows={r.by_window} label={(k) => (k.includes("-") ? `${k.replace("-", ":00 to ")}:00` : k)} />
             <Table title="By visit type" rows={r.by_type} label={(k) => k} />

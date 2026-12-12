@@ -1,0 +1,5 @@
+# Replay output and test scratch output stay out of git (they hold names and pay figures)
+out/
+.test_out/
+__pycache__/
+.pytest_cache/

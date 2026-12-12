@@ -69,7 +69,7 @@ export function VisitDrawer({
       role="dialog"
       aria-modal="false"
       aria-label="Visit details"
-      className="fixed bottom-4 right-4 top-4 z-40 w-[26rem] overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-2xl"
+      className="fixed bottom-4 right-4 top-4 z-40 w-[min(26rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-2xl"
     >
       <div className="mb-3 flex items-start justify-between gap-2">
         <div>
