@@ -505,7 +505,7 @@ def _errs_for(errors: Optional[List[str]], kind_err: str, kind: str) -> List[str
 def _summary_errors(errors: Optional[List[str]], note: str = "Nothing was saved.") -> str:
     if not errors:
         return ""
-    return '<div class="msg err" role="alert"><ul>%s</ul>%s</div>' % ("".join("<li>%s</li>" % e(x) for x in errors), note)
+    return '<div class="msg err" role="alert"><ul>%s</ul><p>%s</p></div>' % ("".join("<li>%s</li>" % e(x) for x in errors), note)
 
 
 def render_settings(st: State, csrf: str, errors: Optional[List[str]] = None, kind_err: str = "", form: Optional[Dict[str, str]] = None) -> str:
@@ -1169,7 +1169,7 @@ def render_adjustments(st: State, csrf: str, selected: str = "", errors: Optiona
         mine = form if kind_err == kind else {}
         b += "<h2>%s%s</h2>" % (e(label), "" if st.upload is not None else " <span class=\"muted\">%s</span>" % e(fname))
         if kind_err == kind and errors:
-            b += '<div class="msg err"><ul>%s</ul>Nothing was saved.</div>' % "".join("<li>%s</li>" % e(x) for x in errors)
+            b += '<div class="msg err" role="alert"><ul>%s</ul><p>Nothing was saved.</p></div>' % "".join("<li>%s</li>" % e(x) for x in errors)
         if st.adj_dir is not None:
             sel = mine.get("carer", selected)
             errs = errors if kind_err == kind else []
@@ -1353,7 +1353,7 @@ def render_proposals(st: State, csrf: str, q: Optional[dict] = None, errors: Opt
                                                             e(booking.btype), e(itinerary.interval(booking)))
         b += '<p class="muted">Entered by %s. Reason: %s</p>' % (e(row.get("enteredby", "")), e(row.get("reason", "")))
         if err_id == aid and errors:
-            b += '<div class="msg err"><ul>%s</ul>Nothing was saved.</div>' % "".join("<li>%s</li>" % e(x) for x in errors)
+            b += '<div class="msg err" role="alert"><ul>%s</ul><p>Nothing was saved.</p></div>' % "".join("<li>%s</li>" % e(x) for x in errors)
         b += ('<table><tr><th>Carer</th><th>Date</th><th class="n">Before</th><th class="n">After</th><th class="n">Change (mi)</th>'
               '<th class="n">Change (GBP)</th><th>Method</th><th>State</th><th>Notes</th></tr>')
         for p in props:
@@ -1654,7 +1654,7 @@ def render_action_form(st: State, csrf: str, kind: str, v: Dict[str, object], er
     gl = lambda k: list(v.get(k) or [])
     b = _error_box(st)
     if errors:
-        b += '<div class="msg err"><ul>%s</ul>Nothing was saved.</div>' % "".join("<li>%s</li>" % e(x) for x in errors)
+        b += '<div class="msg err" role="alert"><ul>%s</ul><p>Nothing was saved.</p></div>' % "".join("<li>%s</li>" % e(x) for x in errors)
     if st.adj_dir is None or not _plan_ready(st):
         return page(KIND_LABEL[kind], b + '<div class="msg err">Recording is off: it needs carer-days and a git-ignored --period-dir with the standard file names.</div>', st)
     book = st.plan.book

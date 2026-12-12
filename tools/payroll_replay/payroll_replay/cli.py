@@ -56,6 +56,7 @@ def _parser() -> argparse.ArgumentParser:
     u.add_argument("--file-mode", action="store_true", help="Persist UI adjustments and generated reports to local files; default is session memory only.")
     u.add_argument("--final", type=Path, help="Final payroll xlsx, to compare against.")
     u.add_argument("--port", type=int, default=8765, help="Port on 127.0.0.1 (default 8765).")
+    u.add_argument("--rota-url", help="Address of the rota app for the sidebar's Rota link (default http://localhost:3000/).")
     c = sub.add_parser("compare", help="Compare replay pay_lines.csv with the final payroll xlsx.")
     c.add_argument("--replay-dir", type=Path, required=True, help="Folder holding pay_lines.csv from a replay.")
     c.add_argument("--final", type=Path, required=True, help="Final payroll xlsx.")
@@ -165,7 +166,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         if a.cmd == "replay" and not getattr(a, "period", None):
             raise InputError("Give --period (e.g. 2026-11), or --start and --end.")
         if a.cmd == "ui":
-            from . import ui
+            from . import chrome, ui
+            if a.rota_url:
+                chrome.ROTA_URL = a.rota_url
             return ui.cmd_ui(a)
         return cmd_replay(a) if a.cmd == "replay" else cmd_compare(a)
     except InputError as e:

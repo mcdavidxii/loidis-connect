@@ -10,6 +10,14 @@ is refused in code.
 Python 3.9+ (written to run on 3.11+), standard library plus `openpyxl`. It does not need the
 service. Dependencies: `requirements.txt` (`openpyxl`, `pytest`).
 
+## Look and layout
+
+The UI follows `docs/design/UI_DIRECTION.md`, which is shared with the rota app. Icons are Lucide,
+inlined from `payroll_replay/icons.py`; the page chrome (sidebar, top bar, page header) is in
+`payroll_replay/chrome.py`. Breakpoints: full sidebar from 1200px, icon rail from 768px to 1199px,
+menu drawer below 768px. No inline styles or scripts, because of the CSP. The sidebar's Rota link
+defaults to `http://localhost:3000/`; use `ui --rota-url <address>` to point it elsewhere.
+
 ## Privacy rules
 
 - Run it on real data only with inputs and output under `data/private/` (git-ignored).
