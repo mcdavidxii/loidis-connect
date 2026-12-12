@@ -53,6 +53,13 @@ The browser only calls `/api/engine/...` on this app (`app/api/engine/[...path]/
 
 The engine URL, and later any token, stay on the server and never reach the page.
 
+## Look and feel
+
+Follows `../docs/design/UI_DIRECTION.md` (tokens in `app/globals.css`; shared components `Sidebar`, `TopBar`,
+and in `ui.tsx` `PageHeader`, `Section`/`Card`, `StatCard`, `StatusPill`, `Button`, `Checklist`, table classes).
+The sidebar's **Payroll** link opens the local payroll tool in a new tab: `http://127.0.0.1:8765/` by default,
+or the value of `NEXT_PUBLIC_PAYROLL_URL` if set.
+
 ## Rules this app follows
 
 - No real data: the mock's carers and clients are obviously fake. Do not put real files

@@ -155,8 +155,8 @@ def test_baseline_is_never_part_of_an_upload_run(plain):
 def test_sidebar_has_the_eight_steps_and_new_pages_render(plain):
     upload(plain, files())
     body = call(plain, 'GET', '/')[1]
-    for label in ('Upload exports', 'Validate inputs', 'Settings and rates', 'Calculate hours and mileage',
-                  'Review carers and exceptions', 'Approve corrections', 'Final review', 'Export'):
+    for label in ('Upload exports', 'Check files', 'Settings and rates', 'Calculate',
+                  'Review carers', 'Approve corrections', 'Final review', 'Export'):
         assert label in body
     for path in ('/validate', '/settings', '/export', '/final'):
         assert call(plain, 'GET', path)[0] == 200

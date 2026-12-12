@@ -193,3 +193,34 @@ def parse_upload(content_type, body, expected_csrf):
     if not paths['journal']:
         del paths['journal']
     return period, paths, rates, replace
+
+
+_FIELD_HINTS = (("Period set by", "period_by"), ("Rates changed by", "rates_by"), ("start date", "period_start"), ("end date", "period_end"),
+                ("pay period", "period_start"), ("Choose the pay period", "period_start"), ("rates as currency", "mileage_rate"),
+                ("rates CSV", "rates"), ("office rates", "rates"), ("Mileage report", "mileage"), ("Visit Times", "visit_times"),
+                ("Client Journal", "journal"), ("bookings", "bookings"), ("Bookings", "bookings"), ("replace", "replace"))
+
+
+def field_for_error(message: str) -> str:
+    """Which form field an upload message is about (so the page can show it beside that field and focus it)."""
+    text = str(message)
+    for needle, field in _FIELD_HINTS:
+        if needle in text:
+            return field
+    return ""
+
+
+def text_fields(content_type, body) -> dict:
+    """Best effort: the plain text fields of a refused upload (never the files), so the form can show what was typed."""
+    keep = ('period', 'period_start', 'period_end', 'period_by', 'replace', 'rates_by') + RATE_FIELDS
+    try:
+        message = BytesParser(policy=policy.default).parsebytes(
+            ('Content-Type: ' + str(content_type)[:300].replace('\r', '').replace('\n', '') + '\r\nMIME-Version: 1.0\r\n\r\n').encode('ascii', 'replace') + body)
+        out = {}
+        for part in message.iter_parts():
+            key = part.get_param('name', header='content-disposition')
+            if part.get_filename() is None and key in keep:
+                out[key] = (part.get_payload(decode=True) or b'').decode('utf-8', 'replace')[:100]
+        return out
+    except Exception:
+        return {}

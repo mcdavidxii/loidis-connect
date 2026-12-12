@@ -1,3 +1,4 @@
+import re
 """Default UI sessions never persist edits or derived payroll reports."""
 
 from decimal import Decimal
@@ -20,10 +21,10 @@ def test_default_session_adjustment_is_transient(period, tmp_path, monkeypatch):
     try:
         st = srv.state
         assert not st.file_mode
-        assert "Memory only" in ui.render_overview(st, "")
+        assert "Memory-only session" in ui.render_overview(st, "")
         assert "Input files remain unchanged" in ui.render_adjustments(st, "")
         assert 'aria-current="page"' in ui.render_carers(st)
-        assert "Known rules miles<strong>—" in ui.render_mileage(st)
+        assert re.search(r"Known rules miles</div><div class=\"v\">—<", ui.render_mileage(st))
         code = next(c for k, c in st.res.codes.items() if st.res.names[k] == "Test Carer A")
         vals, errors = ui.validate_form("hours_adjustments", {
             "carer": code, "date": "2026-10-25", "minutes": "60",

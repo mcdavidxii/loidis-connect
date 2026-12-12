@@ -113,7 +113,7 @@ def test_rates_file_prefills_the_per_carer_table(srv_factory):
     assert 'pre-filled from the office rates file' in call(srv, 'GET', '/')[1]
     upload(srv, night_files(), {})
     page = call(srv, 'GET', '/settings')[1]
-    assert re.search(r'Test Carer A</td><td><input name="rate_C01"[^>]*value="12"', page)
+    assert re.search(r'Test Carer A</b>.*?<input name="rate_C01"[^>]*value="12"', page, re.S)
     assert 'Office rates file, loaded' in page
     assert 'Test Carer Z' not in page and 'Test Carer Z' not in {n for n in srv.state.res.names.values()}   # unbooked carers are not added
     assert lines(srv)[('Test Carer A', 'base')].amount is not None

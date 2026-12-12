@@ -7,7 +7,7 @@ import { settingsToJson } from "@/lib/settings";
 import { niceDate } from "@/lib/time";
 import { useApp } from "./AppProvider";
 import { ExportOptions } from "./ExportOptions";
-import { IconDownload, IconPrint } from "./icons";
+import { IconDownload, IconFileSheet, IconFileText, IconListChecks, IconPrint, IconSliders, IconSync } from "./icons";
 import { Roster } from "./Roster";
 import { downloadText } from "./SettingsStep";
 import { Button, Notice, PageHeader, Section, tableCls, tdCls, thCls } from "./ui";
@@ -117,7 +117,7 @@ export function ExportStep() {
       </p>
 
       <div className="print:hidden not-preview">
-        <Section title="Export options" info="Choose what to include. The preview and the CSV downloads below follow these choices; the settings file and the printed worksheet do not.">
+        <Section title="Export options" icon={<IconSliders />} info="Choose what to include. The preview and the CSV downloads below follow these choices; the settings file and the printed worksheet do not.">
           <ExportOptions universe={universe} value={selection} onChange={setSel} improve={improve} visits={selectedVisits} total={totalVisits} />
         </Section>
       </div>
@@ -125,6 +125,7 @@ export function ExportStep() {
       <div className="preview-wrap">
         <Section
           title="Preview"
+          icon={<IconFileText />}
           actions={
             <Button className="print:hidden" onClick={printPreview} disabled={selectedVisits === 0}>
               <IconPrint aria-hidden className="h-4 w-4" />
@@ -156,7 +157,7 @@ export function ExportStep() {
       </div>
 
       <div className="print:hidden not-preview">
-        <Section title="CareLineLive handoff">
+        <Section title="CareLineLive handoff" icon={<IconSync />}>
           {result.draft ? (
             <Notice title="Generate bookings before handing off this draft">
               When the bookings exist in CareLineLive, upload the Bookings CSV and this draft&apos;s allocation.csv together for a final check. That matches suggestions to the actual booking IDs.
@@ -175,12 +176,12 @@ export function ExportStep() {
         </Section>
       </div>
 
-      <Section title={result.mode === "new" ? "Whole-week worksheet" : "Changes worksheet"} className="not-preview print:mb-0">
+      <Section title={result.mode === "new" ? "Whole-week worksheet" : "Changes worksheet"} icon={<IconListChecks />} className="not-preview print:mb-0">
         <Worksheet result={result} />
       </Section>
 
       <div className="print:hidden not-preview">
-        <Section title="Files">
+        <Section title="Files" icon={<IconFileSheet />}>
           <table className={tableCls}>
             <caption className="sr-only">Files to download</caption>
             <thead>

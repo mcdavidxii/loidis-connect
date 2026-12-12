@@ -26,11 +26,13 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit, urlencode
 
-from . import actions as act, itinerary, review_flow, review_bookings
+from . import actions as act, chrome, itinerary, review_flow, review_bookings
 from .client_names import client_display_names
 from . import plan as planner
 from . import cli, engine, finalise, outputs, rates_source, reports, suggest, upload_inputs, upload_view, visit_times
 from . import compare as cmp
+from .chrome import Err
+from .icons import icon
 from .memory_files import MemoryDirectory, MemoryFile
 from .model import Settings
 from .tables import hkey
@@ -56,9 +58,10 @@ ENTRY_FORMS = OrderedDict([
 ])
 
 HERE = Path(__file__).resolve().parent
-CSS = (HERE.parents[1] / "workspace.css").read_text(encoding="utf-8") + (HERE / "payroll.css").read_text(encoding="utf-8")
-CSS += "".join((HERE / name).read_text(encoding="utf-8") for name in ("itinerary.css", "review_flow.css"))
+# Self-contained: tools/workspace.css belongs to the mileage checker and is not loaded here.
+CSS = "".join((HERE / name).read_text(encoding="utf-8") for name in ("payroll.css", "itinerary.css", "review_flow.css"))
 JS = (HERE / "payroll.js").read_text(encoding="utf-8")
+BOOT = "document.documentElement.classList.add('js');\n"   # runs in <head> so the phone drawer never flashes open
 
 
 def e(v) -> str:
@@ -266,7 +269,7 @@ class State:
                 (self.upload, self.session_inputs, self.adj_dir, self.a.period, self.a.final, self.a.team) = before[:-1]
                 return
             self.blank = False
-            self.checked, self.reviewer = {}, ""
+            self.checked = {}  # the name given earlier in the session is kept
 
     # -- derived figures
     def carer_totals(self, key: str) -> dict:
@@ -328,25 +331,25 @@ def validate_form(kind: str, form: Dict[str, str], st: State) -> Tuple[Optional[
     code = form.get("carer", "")
     key = st.by_code.get(code)
     if key is None:
-        errs.append("Choose a carer from the list.")
+        errs.append(Err("Choose a carer from the list.", "carer"))
     else:
         v["carer"], v["key"] = st.res.names.get(key, key), key
     raw_date = form.get("date", "").strip()
     if raw_date:
         d = parse_date(raw_date)
         if d is None:
-            errs.append("The date is not readable (use the date picker or yyyy-mm-dd).")
+            errs.append(Err("The date is not readable (use the date picker or yyyy-mm-dd).", "date"))
         elif not start <= d <= end:
-            errs.append("The date must be inside the period (%s to %s)." % (start.isoformat(), end.isoformat()))
+            errs.append(Err("The date must be inside the period (%s to %s)." % (start.isoformat(), end.isoformat()), "date"))
         else:
             v["date"] = d.isoformat()
     elif kind != "hours_adjustments":
-        errs.append("A date is required.")
+        errs.append(Err("A date is required.", "date"))
     v.setdefault("date", "")
     num = form.get("minutes" if kind == "hours_adjustments" else "miles", "").strip()
     if kind == "hours_adjustments":
         if not re.fullmatch(r"[+-]?\d{1,6}", num) or int(num) == 0:
-            errs.append("Minutes must be a non-zero whole number (negative to deduct).")
+            errs.append(Err("Minutes must be a non-zero whole number (negative to deduct).", "minutes"))
         else:
             v["minutes"] = str(int(num))
     else:
@@ -356,19 +359,19 @@ def validate_form(kind: str, form: Dict[str, str], st: State) -> Tuple[Optional[
                 raise ValueError
             v["miles"] = format(m.normalize(), "f")
         except Exception:
-            errs.append("Miles must be a non-zero number (negative to deduct).")
+            errs.append(Err("Miles must be a non-zero number (negative to deduct).", "miles"))
     if kind == "mileage_adjustments":
         k = form.get("kind", "").strip().lower()
         if k not in MILEAGE_KINDS:
-            errs.append("Kind must be passenger, cancelled or other.")
+            errs.append(Err("Kind must be passenger, cancelled or other.", "kind"))
         else:
             v["kind"] = k
     for f, label in (("reason", "A reason"), ("approved_by", "Approved by")):
         t = clean(form.get(f, ""))
         if not t:
-            errs.append("%s is required." % label)
+            errs.append(Err("%s is required." % label, f))
         elif len(t) > 300:
-            errs.append("%s is too long (300 characters at most)." % label)
+            errs.append(Err("%s is too long (300 characters at most)." % label, f))
         else:
             v[f] = _safe(t)
     if "carer" in v:
@@ -415,45 +418,41 @@ def append_row(path: Path, header: List[str], values: dict, must: Tuple[str, ...
 
 # --------------------------------------------------------------------------- pages
 
-NAV = (
-    ("/", "Overview", "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"),
-    ("/carers", "Carers", "M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M3 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"),
-    ("/review", "Review items", "M4 4h16v16H4z M8 9h8 M8 14h5"),
-    ("/proposals", "Proposals", "M4 20l1-5L17 3l4 4L9 19z M14 6l4 4"),
-    ("/suggestions", "Suggestions", "M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8z M10 21h4"),
-    ("/mileage", "Mileage", "M5 17h14l2-6H3z M5 11l2-5h10l2 5 M6 17v2 M18 17v2 M7 14h1 M16 14h1"),
-    ("/travel", "Travel time", "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l4 2"),
-    ("/adjustments", "Adjustments", "M4 7h4m4 0h8M4 17h9m4 0h3M8 5h4v4H8z M13 15h4v4h-4z"),
-)
-
-
-def page(title: str, body: str, st: State, active: str = "", guide: Optional[str] = None) -> str:
-    nav = review_flow.navigation(NAV, active or title, st)
-    guide = review_flow.guide(active or title, st) if guide is None else guide
-    if getattr(st, "upload", None) is not None or getattr(st, "blank", False):
-        nav += '<span class="flow-nav-label flow-tools-label">Files</span><a href="/upload">Upload new files</a>'
-    storage = ("<strong>Local files</strong>Reports and submitted changes are saved on this computer."
-               if st.file_mode else
-               "<strong>Memory only</strong>Changes last until the payroll server stops. Tabs share this session.")
+def page(title: str, body: str, st: State, active: str = "", guide: Optional[str] = None, heading: Optional[str] = None,
+         subtitle: str = "", search: Optional[str] = None, head_extra: str = "") -> str:
+    """One page inside the shared chrome: sidebar, top bar, header with Back / Next, then the body."""
+    current = chrome.active_href(title, active)
+    has_run = st.res is not None and getattr(st, "inp", None) is not None
+    head = chrome.page_head(heading or title, current if has_run or current == "/upload" else "", subtitle, head_extra, with_actions=has_run)
     # Keep wide financial tables scrollable independently of the page.
     body = body.replace("<table", '<div class="table-wrap" tabindex="0"><table').replace("</table>", "</table></div>")
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{e(title)} · Payroll</title>'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<meta name="referrer" content="same-origin"><link rel="stylesheet" href="/static/app.css"></head><body>'
-            '<aside class="sidebar"><div class="brand">Loidis Connect<small>Payroll</small></div>'
-            '<button class="menu-toggle secondary" type="button" hidden aria-controls="review-nav" aria-expanded="false">Review steps</button>'
-            f'<nav id="review-nav" aria-label="Payroll">{nav}</nav><p class="storage">{storage}</p></aside>'
-            f'<main><header class="page-head"><div><h1>{e(title)}</h1><p>Pay period · {e(period_text(st.inp.period_start, st.inp.period_end) if st.res is not None and getattr(st, "inp", None) else "not chosen yet")}</p></div>'
-            f'<span class="badge draft">{e(DRAFT)}</span></header>{guide}{body}</main>'
-            '<script src="/static/app.js"></script></body></html>')
+            '<meta name="referrer" content="same-origin"><link rel="stylesheet" href="/static/app.css">'
+            '<script src="/static/boot.js"></script><script src="/static/app.js" defer></script></head><body><div class="app">'
+            f'{chrome.sidebar(st, current)}<div class="shell">{chrome.topbar(st, chrome.search_box() if search is None else search)}'
+            f'<main id="main">{head}{body}</main></div></div></body></html>')
 
 
-def render_upload(st: State, csrf: str, error: Optional[str] = None) -> str:
+def friendly_page(title: str, heading: str, lines: List[str], code: str = "") -> str:
+    """A small centred card for pages shown before a session exists (nothing else on the page, no sidebar)."""
+    paras = "".join("<p>%s</p>" % e(x) for x in lines)
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{e(title)} · Payroll</title>'
+            '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin">'
+            '<link rel="stylesheet" href="/static/app.css"></head><body class="plain"><main class="plain-card">'
+            '<span class="mark" aria-hidden="true">LC</span><h1>%s</h1>%s'
+            '<p class="muted">Loidis Connect · Payroll. Nothing is paid or sent from this tool.</p></main></body></html>'
+            % (e(heading), paras))
+
+
+def render_upload(st: State, csrf: str, error: Optional[str] = None, values: Optional[dict] = None) -> str:
     current = st.a.period if st.res is not None else None
     path = st.a.rates_file if getattr(st.a, "rates_file", None) else rates_source.default_rates_file(outputs.repo_root())
     note = ("Hourly rates per carer are pre-filled from the office rates file (loaded %s). A rates file uploaded here replaces it." % rates_source.loaded_on(path)
             if path is not None else "No office rates file was found, so carers show \"no rate\" unless you upload a rates file here.")
-    return page("Start a payroll check", upload_view.form(csrf, current, error, note, st.inp if st.res is not None else None), st, guide="")
+    return page("Start a payroll check", upload_view.form(csrf, current, error, note, st.inp if st.res is not None else None, values,
+                                                          upload_inputs.field_for_error(error) if error else "", getattr(st, "reviewer", "")), st,
+                heading="Upload exports")
 
 
 def validate_entry(kind: str, form: Dict[str, str], st: State) -> Tuple[Optional[dict], List[str]]:
@@ -461,24 +460,24 @@ def validate_entry(kind: str, form: Dict[str, str], st: State) -> Tuple[Optional
     errs: List[str] = []
     key = st.by_code.get(form.get("carer", ""))
     if key is None:
-        errs.append("Choose a carer from the list.")
+        errs.append(Err("Choose a carer from the list.", "carer"))
     v = {"carer": _safe(st.res.names.get(key, key)) if key else ""}
 
     def number(name: str, label: str, required: bool = True) -> None:
         raw = form.get(name, "").strip()
         if not raw:
             if required:
-                errs.append("%s is required." % label)
+                errs.append(Err("%s is required." % label, name))
             return
         if not re.fullmatch(r"\d{1,4}(?:\.\d{1,2})?", raw):
-            errs.append("%s must be a number from 0 to 9999.99." % label)
+            errs.append(Err("%s must be a number from 0 to 9999.99." % label, name))
         else:
             v[name] = raw
     if kind == "leave":
         number("days", "Days", False)
         number("hours", "Hours", False)
         if not v.get("days") and not v.get("hours") and not errs:
-            errs.append("Enter the leave as days or as hours.")
+            errs.append(Err("Enter the leave as days or as hours.", "days"))
         v["reason"] = _safe(_text(form, "reason", "A reason", errs))
         v["approved_by"] = _safe(_text(form, "approved_by", "Approved by", errs))
     else:
@@ -489,66 +488,102 @@ def validate_entry(kind: str, form: Dict[str, str], st: State) -> Tuple[Optional
     return (v if not errs else None), errs
 
 
+def _mine(kind_err: str, kind: str, form: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """The submitted values for the form that failed, so nothing the person typed is lost. Other forms keep their defaults."""
+    return form if (form and kind_err == kind) else {}
+
+
+def _name_default(st: State, mine: Dict[str, str], field: str) -> str:
+    """A name box: what was typed, else the name used earlier in this session."""
+    return mine[field] if field in mine else getattr(st, "reviewer", "")
+
+
+def _errs_for(errors: Optional[List[str]], kind_err: str, kind: str) -> List[str]:
+    return list(errors or []) if kind_err == kind else []
+
+
+def _summary_errors(errors: Optional[List[str]], note: str = "Nothing was saved.") -> str:
+    if not errors:
+        return ""
+    return '<div class="msg err" role="alert"><ul>%s</ul>%s</div>' % ("".join("<li>%s</li>" % e(x) for x in errors), note)
+
+
 def render_settings(st: State, csrf: str, errors: Optional[List[str]] = None, kind_err: str = "", form: Optional[Dict[str, str]] = None) -> str:
     inp, res = st.inp, st.res
     s = inp.settings
     show = lambda v, unit: "<strong>rate not set</strong>" if v is None else "£%s %s" % (e(v), unit)
     carers_with_rate = sum(1 for k in res.carers if k in inp.rates)
     b = _error_box(st)
+    if errors:
+        b += _summary_errors(errors)
     if st.upload is not None:
-        b += render_rate_forms(st, csrf)
+        b += render_rate_forms(st, csrf, errors, kind_err, form)
     else:
-      b += ('<section class="panel"><h2>Rates in use</h2><p>Only rates you supplied are used. A rate that is not set leaves its amounts blank '
-          'and adds a review item. To change a rate, upload the files again.</p><table><tr><th>Rate</th><th>Value</th></tr>'
-          f'<tr><td>Hourly rate per carer</td><td>{carers_with_rate} of {len(res.carers)} carers have one</td></tr>'
-          f'<tr><td>Mileage</td><td>{show(s.mileage_rate, "per mile")}</td></tr>'
-          f'<tr><td>Extra authorised mileage</td><td>{show(s.extra_mileage_rate, "per mile")}</td></tr>'
-          f'<tr><td>Waking night</td><td>{show(s.waking_night_rate, "per hour")}</td></tr>'
-          f'<tr><td>Sleep-in</td><td>{show(s.sleep_in_flat, "per night")}</td></tr>'
-          f'<tr><td>On-call</td><td>{show(s.on_call_per_day, "per day")}</td></tr></table></section>')
+        rows = ('<tr><td>Hourly rate per carer</td><td>%d of %d carers have one</td></tr>' % (carers_with_rate, len(res.carers))
+                + f'<tr><td>Mileage</td><td>{show(s.mileage_rate, "per mile")}</td></tr>'
+                f'<tr><td>Extra authorised mileage</td><td>{show(s.extra_mileage_rate, "per mile")}</td></tr>'
+                f'<tr><td>Waking night</td><td>{show(s.waking_night_rate, "per hour")}</td></tr>'
+                f'<tr><td>Sleep-in</td><td>{show(s.sleep_in_flat, "per night")}</td></tr>'
+                f'<tr><td>On-call</td><td>{show(s.on_call_per_day, "per day")}</td></tr>')
+        b += chrome.card("Rates in use", '<p class="bar-note">Only rates you supplied are used. A rate that is not set leaves its amounts blank '
+                         'and adds a review item. To change a rate, upload the files again.</p><table><tr><th>Rate</th><th>Value</th></tr>%s</table>' % rows,
+                         "", "sliders-horizontal")
     mode = "visit to visit journeys (rules)" if inp.mileage_mode == "rules" else "CareLineLive booked miles plus adjustments (office)"
     b += ('<section class="panel"><h2>Mileage and locations</h2>'
           f'<p>Mileage pay uses: <strong>{e(mode)}</strong>. The other figure is shown on the Mileage page for comparison.</p>'
           f'<p>Home journeys are {"" if s.pay_home_legs else "not "}paid. Location source: {e(st.location_source or "not used")}.</p></section>')
     if st.upload is None:
         return page("Settings and rates", b, st)
-    if errors:
-        b += '<div class="msg err"><ul>%s</ul>Nothing was saved.</div>' % "".join("<li>%s</li>" % e(x) for x in errors)
-    elif "saved" in (form or {}):
-        b += '<div class="msg okay">Saved to this session.</div>'
+    if not errors and "saved" in (form or {}):
+        b += '<div class="msg okay" role="status">Saved to this session.</div>'
+    lv, rp = _mine(kind_err, "leave", form), _mine(kind_err, "rota_paid", form)
+    le, re_ = _errs_for(errors, kind_err, "leave"), _errs_for(errors, kind_err, "rota_paid")
+
+    def inp_(name, label, mine, errs, extra="", attrs=""):
+        return ('<label for="%s-%s">%s</label><input id="%s-%s" name="%s" %s value="%s"%s%s>%s'
+                % (e(name), e(label[:3]), e(label), e(name), e(label[:3]), e(name), extra, e(mine.get(name, "")), attrs, chrome.field_attrs(errs, name), chrome.field_error(errs, name)))
+    carer_sel = lambda mine, errs, kind: ('<label for="%s-carer">Carer</label><select id="%s-carer" name="carer" required%s><option value="">Choose...</option>%s</select>%s'
+                                          % (kind, kind, chrome.field_attrs(errs, "carer"), _carer_options(st, mine.get("carer", "")), chrome.field_error(errs, "carer")))
     b += ('<section class="panel"><h2>Office entries</h2><p>These stay in this session only. Leave is paid only when the carer has a rate.</p>'
           f'<form class="card" method="post" action="/entry/leave">{csrf}<h3>Leave</h3>'
-          f'<label>Carer</label><select name="carer" required><option value="">Choose...</option>{_carer_options(st)}</select>'
-          '<label>Days</label><input name="days" inputmode="decimal"><label>or hours</label><input name="hours" inputmode="decimal">'
-          '<label>Reason</label><input name="reason" maxlength="300" required><label>Approved by</label><input name="approved_by" maxlength="300" required>'
-          '<button type="submit">Add leave</button></form>'
+          + carer_sel(lv, le, "leave")
+          + inp_("days", "Days", lv, le, 'inputmode="decimal"') + inp_("hours", "or hours", lv, le, 'inputmode="decimal"')
+          + inp_("reason", "Reason", lv, le, 'maxlength="300" required')
+          + ('<label for="leave-by">Approved by</label><input id="leave-by" name="approved_by" maxlength="300" required value="%s"%s>%s'
+             % (e(_name_default(st, lv, "approved_by")), chrome.field_attrs(le, "approved_by"), chrome.field_error(le, "approved_by")))
+          + f'<button type="submit">{icon("plus", 14)}Add leave</button></form>'
           f'<form class="card" method="post" action="/entry/rota_paid">{csrf}<h3>Carer paid by rota instead of bookings</h3>'
-          f'<label>Carer</label><select name="carer" required><option value="">Choose...</option>{_carer_options(st)}</select>'
-          '<label>Shifts</label><input name="shifts" inputmode="decimal" required><label>Hours per shift</label><input name="hours_per_shift" inputmode="decimal" required>'
-          '<label>Hourly rate (£)</label><input name="hourly_rate" inputmode="decimal" required><label>On-call days (optional)</label><input name="on_call_days" inputmode="decimal">'
-          '<button type="submit">Add rota-paid carer</button></form></section>')
+          + carer_sel(rp, re_, "rota")
+          + inp_("shifts", "Shifts", rp, re_, 'inputmode="decimal" required') + inp_("hours_per_shift", "Hours per shift", rp, re_, 'inputmode="decimal" required')
+          + inp_("hourly_rate", "Hourly rate (£)", rp, re_, 'inputmode="decimal" required') + inp_("on_call_days", "On-call days (optional)", rp, re_, 'inputmode="decimal"')
+          + f'<button type="submit">{icon("plus", 14)}Add rota-paid carer</button></form></section>')
     for kind, (fname, _h, label) in ENTRY_FORMS.items():
         f = st.session_inputs / fname
         if f.exists():
             header, rows = read_raw(f)
-            b += "<h3>%s entries</h3><table><tr>%s</tr>%s</table>" % (e(label), "".join("<th>%s</th>" % e(c) for c in header),
-                "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % e(r.get(hkey(c), "")) for c in header) for _n, r in rows))
+            b += chrome.card("%s entries" % label, "<table><tr>%s</tr>%s</table>" % ("".join("<th>%s</th>" % e(c) for c in header),
+                "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % e(r.get(hkey(c), "")) for c in header) for _n, r in rows)), "", "file-check")
     return page("Settings and rates", b, st)
 
 
-def render_rate_forms(st: State, csrf: str) -> str:
-    """Editable company rates and per-carer hourly rates for an upload run. Changes stay in memory and re-run the calculation."""
+def render_rate_forms(st: State, csrf: str, errors: Optional[List[str]] = None, kind_err: str = "", form: Optional[Dict[str, str]] = None) -> str:
+    """Editable company rates and per-carer hourly rates for an upload run. Changes stay in memory and re-run the calculation.
+    After a failed save the same page comes back with every typed value kept, the message beside the field at fault, and that field focused."""
     u, res, inp = st.upload, st.res, st.inp
+    cm, cr = _mine(kind_err, "company", form), _mine(kind_err, "carer", form)
+    ce, re_ = _errs_for(errors, kind_err, "company"), _errs_for(errors, kind_err, "carer")
     b = ('<section class="panel"><h2>Company rates</h2><p>A blank rate is "rate not set": its amounts stay blank. Any change is recorded '
          'with your name in the final review and the export.</p>'
          f'<form class="card" method="post" action="/settings/rates" data-rate-form>{csrf}<table><tr><th>Rate</th><th>Value</th><th>Source</th></tr>')
     for f, (label, unit) in rates_source.COMPANY_FIELDS.items():
         v, d = u["rates"].get(f), rates_source.COMPANY_DEFAULTS[f]
         src = (rates_source.PREFILL_NOTE if v == d else "Cleared: rate not set" if v is None else "Changed in this session (was £%s)" % d)
-        b += ('<tr><td>%s (%s)</td><td><input name="%s" type="number" min="0" max="9999.99" step="0.01" value="%s" data-nav="rate"></td><td>%s</td></tr>'
-              % (e(label), e(unit), f, "" if v is None else e(v), e(src)))
-    b += ('</table><label>Changed by (your name)</label><input name="changed_by" maxlength="100" data-nav="after">'
-          '<button type="submit">Save rates and run the calculation again</button></form></section>')
+        shown = cm[f] if f in cm else ("" if v is None else v)
+        b += ('<tr><td>%s (%s)</td><td><input name="%s" type="number" min="0" max="9999.99" step="0.01" value="%s" data-nav="rate" aria-label="%s"%s>%s</td><td>%s</td></tr>'
+              % (e(label), e(unit), f, e(shown), e(label), chrome.field_attrs(ce, f), chrome.field_error(ce, f), e(src)))
+    b += ('</table><label for="company-by">Changed by (your name)</label><input id="company-by" name="changed_by" maxlength="100" required data-nav="after" value="%s" autocomplete="name"%s>%s'
+          '<button type="submit">%sSave rates and run the calculation again</button></form></section>'
+          % (e(_name_default(st, cm, "changed_by")), chrome.field_attrs(ce, "changed_by"), chrome.field_error(ce, "changed_by"), icon("check", 14)))
     b += ('<section class="panel"><h2>Hourly rates per carer</h2>'
           f'<p>Source: {e(u["carer_source"])}. An uploaded rates file replaces the office rates file for the run. A carer with no rate shows "no rate" '
           'and their hours are left unpriced.</p>'
@@ -558,18 +593,30 @@ def render_rate_forms(st: State, csrf: str) -> str:
         name = res.names.get(key, key)
         cur = [r for d, r in inp.rates.get(key, []) if d <= end]
         src = ("Changed in this session" if norm(name) in {norm(n) for n in u["carer_edits"]} else u["carer_source"].capitalize() if cur else "No rate")
-        b += ('<tr><td>%s</td><td><input name="rate_%s" inputmode="decimal" value="%s" data-nav="rate"></td><td>%s</td></tr>'
-              % (e(name), e(res.codes.get(key, "")), e(cur[-1]) if cur else "", e(src)))
-    b += ('</table><h3>Add a carer</h3><label>Carer name (as in the bookings)</label><input name="new_name" maxlength="100" data-nav="add">'
-          '<label>Hourly rate (£)</label><input name="new_rate" inputmode="decimal" data-nav="add">'
-          '<label>Changed by (your name)</label><input name="changed_by" maxlength="100" data-nav="after">'
-          '<button type="submit">Save rates and run the calculation again</button></form></section>')
+        field = "rate_%s" % res.codes.get(key, "")
+        shown = cr[field] if field in cr else (e(cur[-1]) if cur else "")
+        b += ('<tr><td>%s</td><td><input name="%s" inputmode="decimal" value="%s" data-nav="rate" aria-label="Hourly rate for %s"%s>%s</td><td>%s</td></tr>'
+              % (chrome.who(name), e(field), e(shown) if field in cr else shown, e(name), chrome.field_attrs(re_, field), chrome.field_error(re_, field), e(src)))
+    b += ('</table><h3>Add a carer</h3><label for="new-name">Carer name (as in the bookings)</label><input id="new-name" name="new_name" maxlength="100" data-nav="add" value="%s"%s>%s'
+          '<label for="new-rate">Hourly rate (£)</label><input id="new-rate" name="new_rate" inputmode="decimal" data-nav="add" value="%s"%s>%s'
+          '<label for="carer-by">Changed by (your name)</label><input id="carer-by" name="changed_by" maxlength="100" required data-nav="after" value="%s" autocomplete="name"%s>%s'
+          '<button type="submit">%sSave rates and run the calculation again</button></form></section>'
+          % (e(cr.get("new_name", "")), chrome.field_attrs(re_, "new_name"), chrome.field_error(re_, "new_name"),
+             e(cr.get("new_rate", "")), chrome.field_attrs(re_, "new_rate"), chrome.field_error(re_, "new_rate"),
+             e(_name_default(st, cr, "changed_by")), chrome.field_attrs(re_, "changed_by"), chrome.field_error(re_, "changed_by"), icon("check", 14)))
     if u["rate_log"]:
-        b += ('<section class="panel"><h2>Rate changes in this draft</h2><table><tr><th>Rate</th><th>Was</th><th>Now</th><th>By</th><th>When</th></tr>%s</table></section>'
-              % "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
-                  e(x["what"]), e("not set" if x["old"] is None else x["old"]), e("not set" if x["new"] is None else x["new"]), e(x["by"]), e(x["at"]))
-                  for x in u["rate_log"]))
+        b += chrome.card("Rate changes in this draft", '<table><tr><th>Rate</th><th>Was</th><th>Now</th><th>By</th><th>When</th></tr>%s</table>'
+                         % "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                             e(x["what"]), e("not set" if x["old"] is None else x["old"]), e("not set" if x["new"] is None else x["new"]), e(x["by"]), e(x["at"]))
+                             for x in u["rate_log"]), "", "file-check")
     return b
+
+
+def remember_name(st: State, raw: str) -> None:
+    """Keep the last name given in this session so the next form can pre-fill it (memory only)."""
+    name = " ".join(str(raw or "").split())[:100]
+    if name:
+        st.reviewer = name
 
 
 def validate_rate_edit(kind: str, form: Dict[str, str], st: State):
@@ -582,7 +629,7 @@ def validate_rate_edit(kind: str, form: Dict[str, str], st: State):
         for f, (label, _u) in rates_source.COMPANY_FIELDS.items():
             raw = form.get(f, "").strip()
             if raw and not ok(raw):
-                errs.append("%s must be a rate from 0 to 9999.99." % label)
+                errs.append(Err("%s must be a rate from 0 to 9999.99." % label, f))
                 continue
             new = Decimal(raw) if raw else None
             if new != u["rates"].get(f):
@@ -596,7 +643,7 @@ def validate_rate_edit(kind: str, form: Dict[str, str], st: State):
             cur = [r for d, r in st.inp.rates.get(key, []) if d <= end]
             raw = form.get("rate_" + code, "").strip()
             if raw and not ok(raw):
-                errs.append("The hourly rate for a carer must be from 0 to 9999.99.")
+                errs.append(Err("The hourly rate for a carer must be from 0 to 9999.99.", "rate_" + code))
                 continue
             new = Decimal(raw) if raw else None
             if new != (cur[-1] if cur else None):
@@ -604,11 +651,11 @@ def validate_rate_edit(kind: str, form: Dict[str, str], st: State):
         nn, nr = clean(form.get("new_name", "")), form.get("new_rate", "").strip()
         if nn or nr:
             if not nn or not ok(nr):
-                errs.append("To add a carer, give a name and an hourly rate from 0 to 9999.99.")
+                errs.append(Err("To add a carer, give a name and an hourly rate from 0 to 9999.99.", "new_name" if not nn else "new_rate"))
             else:
                 changes[nn] = Decimal(nr)
     if changes and not clean(form.get("changed_by", "")):
-        errs.append("Enter your name in 'Changed by' so the draft records who changed the rates.")
+        errs.append(Err("Enter your name in 'Changed by' so the draft records who changed the rates.", "changed_by"))
     if not changes and not errs:
         errs.append("No rate was changed.")
     return changes, errs
@@ -629,8 +676,8 @@ def render_validate(st: State) -> str:
     elif st.upload is not None:
         items.append(("Client Journal", "Not supplied: passenger suggestions use fewer visits that day, then pair history."))
     items.append(("Locations", st.location_source or "Not used."))
-    b = _error_box(st) + '<section class="panel"><h2>What was read</h2><table><tr><th>Export</th><th>Result</th></tr>%s</table></section>' % "".join(
-        "<tr><td>%s</td><td>%s</td></tr>" % (e(k), e(v)) for k, v in items)
+    b = _error_box(st) + chrome.card("What was read", '<table><tr><th>Export</th><th>Result</th></tr>%s</table>' % "".join(
+        "<tr><td>%s</td><td>%s</td></tr>" % (e(k), e(v)) for k, v in items), "", "file-check")
     b += '<p>Items that need a decision are listed under <a href="/review">Review carers and exceptions</a>.</p>'
     return page("Validate", b, st)
 
@@ -638,7 +685,7 @@ def render_validate(st: State) -> str:
 def render_export(st: State, csrf: str, error: str = "") -> str:
     info = finalise.classify(st)
     b = _error_box(st) + ('<div class="msg err">%s</div>' % e(error) if error else "")
-    b += '<section class="panel"><h2>Download for the office</h2><p><strong>%s</strong></p>' % e(finalise.status_label(st, info))
+    b += '<section class="panel"><h2>%sDownload for the office</h2><p><strong>%s</strong></p>' % (icon("download", 18) + " ", e(finalise.status_label(st, info)))
     b += ('<p>The download is a zip of CSV files (open them in Excel) made in memory and saved by your browser. Nothing is written by the tool, paid or sent anywhere. '
           'It lists totals per carer, every pay line, the open items and the recorded approvals.</p>')
     if info["errors"]:
@@ -652,7 +699,7 @@ def render_export(st: State, csrf: str, error: str = "") -> str:
                   '<input type="hidden" name="ack_count" value="%d">' % (finalise.plural(n, "warning is", "warnings are"), finalise.plural(n, "warning"), n))
         elif info["warnings"]:
             b += '<p class="muted">All %s have been checked.</p>' % finalise.plural(len(info["warnings"]), "warning")
-        b += '<button type="submit">Download %s</button></form>' % ("draft (zip of CSV files)" if info["pending"] else "zip of CSV files")
+        b += '<button type="submit">%sDownload %s</button></form>' % (icon("download", 14), "draft (zip of CSV files)" if info["pending"] else "zip of CSV files")
     b += '</section>'
     return page("Export", b, st)
 
@@ -665,9 +712,54 @@ def _csrf(h) -> str:
     return '<input type="hidden" name="csrf" value="%s">' % e(h.server.csrf)
 
 
-def render_overview(st: State, csrf: str) -> str:
+def gbp(v: Decimal) -> str:
+    return "£" + format(v, ",.2f")
+
+
+def gbp_text(amount: Decimal, unset: int, lines: int) -> str:
+    """Money for a carer row: never turns an unset rate into £0.00."""
+    if not unset:
+        return gbp(amount)
+    if unset >= lines:
+        return "rate not set"
+    return "%s + rate not set" % gbp(amount)
+
+
+def _carer_overview(st: State, info: dict) -> List[dict]:
+    """One row per carer for the overview: hours, miles (ours, CareLineLive, difference), amount and a status."""
+    ck = finalise.checked_map(st)
+    status = finalise.carer_status(st, info)
+    open_n: Dict[str, int] = {}
+    done_n: Dict[str, int] = {}
+    for key, title, detail in info["warnings"]:
+        if key:
+            bucket = done_n if finalise.item_id(key, title, detail) in ck else open_n
+            bucket[key] = bucket.get(key, 0) + 1
+    out = []
+    for r in finalise.carer_rows(st):
+        key = r["key"]
+        _booked, payable, _paid = st.res.cll.get(key, (None, None, None))
+        cll = payable if payable is not None else _booked
+        ours = r["miles"]
+        if status.get(key) == "must":
+            tone, label = "bad", "Must fix"
+        elif r["no_rate"]:
+            tone, label = "bad", "Rate missing"
+        elif open_n.get(key):
+            tone, label = "warn", finalise.plural(open_n[key], "warning")
+        elif done_n.get(key):
+            tone, label = "ok", "Checked"
+        else:
+            tone, label = "ok", "No issues"
+        out.append(dict(r, ours=ours, cll=cll, diff=None if cll is None else ours - cll, tone=tone, label=label,
+                        attention=tone in ("bad", "warn"), unset=r["no_rate"]))
+    return out
+
+
+def render_overview(st: State, csrf: str, q: Optional[dict] = None) -> str:
     res, inp = st.res, st.inp
     a = st.a
+    q = q or {}
     tot: "OrderedDict[str, list]" = OrderedDict()
     for l in res.lines:
         t = tot.setdefault(l.bucket, [ZERO, ZERO, 0, 0])
@@ -678,16 +770,81 @@ def render_overview(st: State, csrf: str) -> str:
     allsum = sum((t[1] for t in tot.values()), ZERO)
     biggest = max([abs(t[1]) for t in tot.values()] or [ZERO]) or Decimal(1)
     any_unset = any(t[2] for t in tot.values())
+    info = finalise.classify(st)
+    rows = _carer_overview(st, info)
+    ready = finalise.readiness(st, info)
     b = _error_box(st)
     total_label = "Known amounts" if any(line.amount is None for line in res.lines) else "Draft total"
-    b += ('<div class="metrics"><div>%s<strong>£%s</strong></div>'
-          '<a href="/carers">Carers ↗<strong>%d</strong></a><div>Pay lines<strong>%d</strong></div>'
-          '<a href="/review">Review items ↗<strong>%d</strong></a></div>'
-          % (total_label, format(allsum, ",.2f"), len(res.carers), len(res.lines), review_bookings.check_count(st)))
-    b += ('<form class="refresh" method="post" action="/run">%s'
-          '<span>%s – %s</span><span class="muted">Run %d · %d bookings</span>'
-          '<button type="submit">Run the calculation again</button></form>'
-          % (csrf, inp.period_start.strftime("%d %b %Y"), inp.period_end.strftime("%d %b %Y"), st.runs, res.bookings_in_period))
+    unpriced = sum(1 for r in rows if r["unset"])
+    hours = sum((r["hours"] for r in rows), ZERO)
+    miles = sum((r["ours"] for r in rows), ZERO)
+    known = [r for r in rows if r["diff"] is not None]
+    if known:
+        d = sum((r["diff"] for r in known), ZERO)
+        mfoot = '<span class="%s">%s%s</span> vs CareLineLive%s' % ("neg dn" if d < 0 else "pos", "+" if d > 0 else "−" if d < 0 else "", format(abs(d), ",.2f"),
+                                                                   "" if inp.settings.pay_home_legs else " (home journeys excluded)")
+    else:
+        mfoot = "No CareLineLive mileage to compare"
+    n_must = len(info["errors"])
+    n_check = n_must + ready["unchecked"]
+    b += ('<div class="stats">'
+          + chrome.stat_card("pound-sterling", "Known pay" if any_unset else "Draft pay", gbp(allsum),
+                             ("%s unpriced" % finalise.plural(unpriced, "carer")) if unpriced else "Every carer has a rate")
+          + chrome.stat_card("clock", "Paid hours", format(hours, ",.2f"), "From %s in this period" % finalise.plural(res.bookings_in_period, "booking"))
+          + chrome.stat_card("route", "Paid miles", format(miles, ",.2f"), mfoot, "info", foot_html=True)
+          + chrome.stat_card("triangle-alert", "To check", str(n_check), "%d must fix · %s" % (n_must, finalise.plural(ready["unchecked"], "warning")),
+                             "warn", href="/review")
+          + "</div>")
+    # miles per carer, ours against CareLineLive
+    top = sorted(rows, key=lambda r: max(r["ours"], r["cll"] or ZERO), reverse=True)[:8]
+    scale = max([max(r["ours"], r["cll"] or ZERO) for r in top] or [ZERO]) or Decimal(1)
+    pct = lambda v: max(1.0, min(100.0, float(v / scale) * 100))
+    bars = ""
+    for r in top:
+        bars += ('<div class="bar"><span class="lbl" title="%s">%s</span>%s'
+                 '<span class="v">%s</span></div>' % (
+                     e(r["name"]), e(r["name"]), chrome.bar_pair(pct(r["ours"]), pct(r["cll"]) if r["cll"] is not None else None),
+                     e("%s / %s" % (format(r["ours"], ".1f"), format(r["cll"], ".1f")) if r["cll"] is not None else format(r["ours"], ".1f"))))
+    miles_card = chrome.card("Miles per carer", ('<div class="bars">%s</div>' % bars) if bars else '<p class="bar-note muted">No carers in this period.</p>',
+                             '<div class="legend"><span class="a">Our calculation</span><span class="b">CareLineLive</span></div>', "route")
+    checks = ""
+    for tone, text, href in ready["checks"]:
+        label, _sep, rest = text.partition(" (")
+        glyph = {"ok": "circle-check", "warn": "triangle-alert", "bad": "circle-x"}[tone]
+        checks += '<li class="%s">%s<a href="%s">%s</a><small class="muted">%s</small></li>' % (
+            tone, icon(glyph, 17), e(href), e(label), e(rest.rstrip(")")))
+    done = sum(1 for t, _l, _h in ready["checks"] if t == "ok")
+    total = len(ready["checks"])
+    ready_card = chrome.card("Ready to export?", '<div class="ready-body">%s<ul class="chk-list">%s</ul></div>' % (chrome.progress(done, total), checks),
+                             '<span class="muted">%d of %d done</span>' % (done, total), "list-checks")
+    b += '<div class="grid2">%s%s</div>' % (miles_card, ready_card)
+    pnote = [x for x in finalise.period_summary(st) if x.startswith(("Non-standard", "Warning"))]
+    if pnote:
+        b += '<div class="msg err"><strong>Non-standard pay period.</strong> %s</div>' % " ".join(e(x) for x in pnote)
+    # carers table with tabs
+    tab = (q.get("tab") or ["all"])[0]
+    tab = tab if tab in ("all", "attention", "checked") else "all"
+    n_att = sum(1 for r in rows if r["attention"])
+    shown = [r for r in rows if tab == "all" or (tab == "attention") == r["attention"]]
+    tabs = '<div class="tabs" role="tablist">%s</div>' % "".join(
+        '<a href="%s"%s>%s %d</a>' % (href, ' class="on" aria-current="page"' if tab == key else "", label, n)
+        for key, href, label, n in (("all", "/", "All", len(rows)), ("attention", "/?tab=attention", "Needs attention", n_att),
+                                    ("checked", "/?tab=checked", "Checked", len(rows) - n_att)))
+    trs = ""
+    for r in shown:
+        diff = "" if r["diff"] is None else ("+" if r["diff"] > 0 else "−" if r["diff"] < 0 else "") + format(abs(r["diff"]), ".2f")
+        trs += ('<tr><td>%s</td><td>%s</td><td class="n">%s</td><td class="n">%s</td><td class="n muted">%s</td><td class="n %s">%s</td>'
+                '<td class="n"><b>%s</b></td><td class="act"><a href="/carer/%s" aria-label="Open %s">%s</a></td></tr>' % (
+                    chrome.who(r["name"], "/carer/" + r["code"]), chrome.pill(r["tone"], r["label"]), e(format(r["hours"], ",.2f")),
+                    e(format(r["ours"], ",.2f")), e("" if r["cll"] is None else format(r["cll"], ",.2f")),
+                    "neg" if r["diff"] is not None and r["diff"] < 0 else "", e(diff),
+                    e(gbp_text(r["total"], r["unset"], r["lines"])), e(r["code"]), e(r["name"]), icon("ellipsis", 18)))
+    table = ('<table><thead><tr><th>Carer</th><th>Status</th><th class="n">Hours</th><th class="n">Miles (ours)</th><th class="n">CareLineLive</th>'
+             '<th class="n">Difference</th><th class="n">Amount</th><th></th></tr></thead><tbody>%s</tbody></table>' % trs) if shown else '<p class="bar-note muted">No carers in this list.</p>'
+    b += chrome.card("Carers", table, tabs, "users")
+    b += ('<form class="refresh" method="post" action="/run">%s<span>%s – %s</span><span class="muted">Run %d · %d bookings</span>'
+          '<button type="submit" class="secondary">%sRun the calculation again</button></form>'
+          % (csrf, inp.period_start.strftime("%d %b %Y"), inp.period_end.strftime("%d %b %Y"), st.runs, res.bookings_in_period, icon("rotate-cw", 14)))
     b += '<details class="panel"><summary>Input files and calculation details</summary>'
     if st.plan is not None:
         b += "<h2>Engine</h2><pre>%s</pre>" % e(planner.summary(st.plan))
@@ -712,27 +869,27 @@ def render_overview(st: State, csrf: str) -> str:
           % (inp.booking_rows_read, inp.booking_files, res.bookings_in_period, res.cancelled_included,
              res.cancelled_excluded, inp.conflicts))
     b += "</details>"
-    pnote = [x for x in finalise.period_summary(st) if x.startswith(("Non-standard", "Warning"))]
-    if pnote:
-        b += '<div class="msg err"><strong>Non-standard pay period.</strong> %s</div>' % " ".join(e(x) for x in pnote)
-    b += "<h2>Pay breakdown</h2><table><tr><th>Pay category</th><th class=\"n\">Quantity</th><th class=\"n\">Amount (GBP)</th><th></th></tr>"
-    for name, (q, amt, unset, nlines) in tot.items():
+    brk = "<table><tr><th>Pay category</th><th class=\"n\">Quantity</th><th class=\"n\">Amount (GBP)</th><th></th></tr>"
+    for name, (qty, amt, unset, nlines) in tot.items():
         w = max(0.0, float(abs(amt) / biggest) * 100)
-        b += ('<tr><td>%s</td><td class="n">%s</td><td class="n">%s</td><td><svg class="bar" viewBox="0 0 100 10" '
-              'preserveAspectRatio="none" role="img" aria-label="%s"><rect width="%.1f" height="10"></rect></svg></td></tr>'
-              % (e(name.replace("_", " ").capitalize()), e(q), e(amount_text(amt, unset, nlines)), e("%s share of the largest bucket" % name), w))
-    b += '<tr><th>%s</th><th></th><th class="n">%s</th><th></th></tr></table>' % (total_label, d2(allsum) + (" (some amounts not set)" if any_unset else ""))
+        brk += ('<tr><td>%s</td><td class="n">%s</td><td class="n">%s</td><td><svg class="share" viewBox="0 0 100 10" '
+                'preserveAspectRatio="none" role="img" aria-label="%s"><rect width="%.1f" height="10"></rect></svg></td></tr>'
+                % (e(name.replace("_", " ").capitalize()), e(qty), e(amount_text(amt, unset, nlines)), e("%s share of the largest bucket" % name), w))
+    brk += '<tr><th>%s</th><th></th><th class="n">%s</th><th></th></tr></table>' % (total_label, d2(allsum) + (" (some amounts not set)" if any_unset else ""))
+    b += chrome.card("Pay breakdown", brk, "", "wallet")
     if a.final:
         per: "OrderedDict[str, list]" = OrderedDict()
         for r in sorted((r for r in st.cmp_rows if not r.review), key=lambda r: r.field):
             c = per.setdefault(r.field, [0, 0])
             c[1] += 1
             c[0] += 1 if r.ok else 0
-        b += "<h2>Compare with the final sheet</h2><table><tr><th>Field</th><th class=\"n\">Matched</th><th class=\"n\">Compared</th></tr>"
+        cm = "<table><tr><th>Field</th><th class=\"n\">Matched</th><th class=\"n\">Compared</th></tr>"
         for f, (ok, n) in per.items():
-            b += '<tr class="%s"><td>%s</td><td class="n">%d</td><td class="n">%d</td></tr>' % ("" if ok == n else "bad", e(f), ok, n)
-        b += "</table><p class=\"muted\">Compare review items: %d (listed on the review page).</p>" % len(st.cmp_review)
-    return page("Overview", b, st)
+            cm += '<tr class="%s"><td>%s</td><td class="n">%d</td><td class="n">%d</td></tr>' % ("" if ok == n else "bad", e(f), ok, n)
+        cm += "</table><p class=\"muted bar-note\">Compare review items: %d (listed on the review page).</p>" % len(st.cmp_review)
+        b += chrome.card("Compare with the final sheet", cm, "", "file-check")
+    heading = ("%s payroll" % inp.period_end.strftime("%B %Y")) if is_standard(inp.period_start, inp.period_end) else "Payroll for %s" % period_text(inp.period_start, inp.period_end)
+    return page("Overview", b, st, heading=heading)
 
 
 def _carer_flags(st: State) -> Tuple[set, set]:
@@ -743,13 +900,15 @@ def _carer_flags(st: State) -> Tuple[set, set]:
     return bad, warn
 
 
-def render_carers(st: State) -> str:
+def render_carers(st: State, q: Optional[dict] = None) -> str:
     res = st.res
     bad, warn = _carer_flags(st)
     hdr = [("Name", ""), ("Code", ""), ("Base h", "n"), ("Waking h", "n"), ("Sleep-ins", "n"), ("Leave h", "n"),
            ("Miles", "n"), ("Extra miles", "n"), ("Total GBP", "n")]
-    b = ('<div class="filters"><input id="search" type="search" aria-label="Find a carer" placeholder="Search by name or code" autocomplete="off">'
-         '<label><input id="flagged" type="checkbox"> Needs attention</label><output id="count"></output></div>'
+    start = ((q or {}).get("q") or [""])[0][:100]
+    search = ('<div class="search">%s<input id="search" type="search" aria-label="Find a carer" placeholder="Search by name or code" '
+              'autocomplete="off" value="%s"></div>' % (icon("search", 18), e(start)))
+    b = ('<div class="filters"><label><input id="flagged" type="checkbox"> Needs attention</label><output id="count"></output></div>'
          '<p class="muted">Red: a compare mismatch. Amber: a review item. Click a heading to sort, a row to open the carer. '
          'Base h includes rota-paid hours.</p><table data-sortable><thead><tr>')
     b += "".join('<th data-sort class="%s"><button type="button">%s</button></th>' % (c, e(t)) for t, c in hdr)
@@ -759,11 +918,11 @@ def render_carers(st: State) -> str:
         cls = "bad" if code in bad else ("warn" if code in warn else "")
         name = res.names.get(key, key)
         b += '<tr class="%s" data-href="/carer/%s">' % (cls, e(code))
-        b += '<td data-v="%s"><a href="/carer/%s">%s</a></td><td data-v="%s">%s</td>' % (e(name.casefold()), e(code), e(name), e(code), e(code))
+        b += '<td data-v="%s">%s</td><td data-v="%s">%s</td>' % (e(name.casefold()), chrome.who(name, "/carer/" + code), e(code), e(code))
         for f in ("base", "waking", "sleep", "leave", "miles", "extra"):
             b += '<td class="n" data-v="%s">%s</td>' % (t[f], e(t[f]))
         b += '<td class="n" data-v="%s">%s</td></tr>' % (t["total"], e(amount_text(t["total"], t["unset"], t["lines"])))
-    return page("Carers", b + "</tbody></table>", st)
+    return page("Carers", b + "</tbody></table>", st, search=search)
 
 
 def _raw_for_carer(st: State, kind: str, key: str) -> List[Tuple[int, Dict[str, str]]]:
@@ -788,8 +947,12 @@ def render_carer(st: State, code: str) -> Optional[str]:
     lines = [l for l in res.lines if l.key == key]
     t = st.carer_totals(key)
     amount_label = "Known amounts" if any(line.amount is None for line in lines) else "Draft total"
-    b = '<p><a href="/carers">← All carers</a> · %s <strong>£%s</strong>%s</p>' % (
-        amount_label, d2(t["total"]), (" (rate not set on %d line(s))" % t["unset"]) if t["unset"] else "")
+    hours = t["base"] + t["waking"] + t["leave"]
+    b = ('<div class="stats">'
+         + chrome.stat_card("pound-sterling", amount_label, "£" + d2(t["total"]), ("Rate not set on %d line(s)" % t["unset"]) if t["unset"] else "Every line has a rate")
+         + chrome.stat_card("clock", "Paid hours", format(hours, ",.2f"), "Includes leave and waking nights")
+         + chrome.stat_card("route", "Paid miles", format(t["miles"] + t["extra"], ",.2f"), "Includes extra authorised miles", "info")
+         + chrome.stat_card("user", "Sleep-ins", str(t["sleep"]), "Nights in this period", "warn") + "</div>")
     b += render_carer_days(st, key, code)
     b += "<h2>Pay lines</h2>"
     if lines:
@@ -841,11 +1004,11 @@ def render_carer(st: State, code: str) -> Optional[str]:
     if not any_adj:
         b += "<p>None.</p>"
     b += '<p><a href="/adjustments?carer=%s">Add an adjustment for this carer</a></p>' % e(code)
-    return page(name, b, st, "Carers")
+    return page(name, b, st, "Carers", head_extra=chrome.btn("All carers", "/carers", "ghost", "chevron-left"))
 
 
 def _pill(tone: str, text: str) -> str:
-    return '<span class="pill %s">%s</span>' % (tone, e(text))
+    return chrome.pill(tone, text)
 
 
 SEVERITY = {"must": ("bad", "Must fix"), "warn": ("warn", "Warning"), "info": ("info", "Info"), "ok": ("ok", "OK")}
@@ -861,7 +1024,7 @@ def _long(text: str) -> bool:
     return _summary(text) != text.rstrip(".") + "." or len(text) > 140
 
 
-def render_review(st: State, csrf: str = "", q: Optional[dict] = None, notice: str = "") -> str:
+def render_review(st: State, csrf: str = "", q: Optional[dict] = None, notice: str = "", err_id: str = "") -> str:
     """Review items grouped by carer. A warning can be marked as checked (in memory); that is the same check the final review and export use."""
     q = q or {}
     res = st.res
@@ -888,8 +1051,11 @@ def render_review(st: State, csrf: str = "", q: Optional[dict] = None, notice: s
             return ('<form class="inline" method="post" action="/review/check">%s<input type="hidden" name="id" value="%s">'
                     '<input type="hidden" name="action" value="uncheck"><span class="muted">Checked by %s, %s</span> '
                     '<button type="submit" class="secondary">Undo</button></form>' % (csrf, e(iid), e(c["by"]), e(c["at"])))
+        bad_name = err_id == iid
         name = ('<input type="hidden" name="reviewer" value="%s">' % e(reviewer) if reviewer else
-                '<label class="inline-label">Your name <input name="reviewer" maxlength="100" required></label>')
+                '<label class="inline-label">Your name <input name="reviewer" maxlength="100" required%s></label>%s'
+                % (' aria-invalid="true" autofocus aria-describedby="err-reviewer"' if bad_name else "",
+                   '<p class="field-err" id="err-reviewer" role="alert">Enter your name so the check is recorded against someone.</p>' if bad_name else ""))
         return ('<form class="inline check-form" method="post" action="/review/check">%s<input type="hidden" name="id" value="%s">'
                 '<input type="hidden" name="action" value="check">%s<button type="submit">Mark as checked</button></form>' % (csrf, e(iid), name))
 
@@ -948,12 +1114,12 @@ def render_review(st: State, csrf: str = "", q: Optional[dict] = None, notice: s
     b = _error_box(st)
     if notice:
         b += '<div class="msg err">%s</div>' % e(notice)
-    chips = ('<div class="chips"><span class="chip bad"><strong>%d</strong> Must fix</span><span class="chip warn"><strong>%d</strong> Warnings</span>'
-             '<span class="chip info"><strong>%d</strong> Info</span><span class="chip ok"><strong>%d</strong> Checked</span></div>'
-             % (n_must, n_warn - len([1 for x in entries if x[5] == "warn" and x[4] in ck]), n_info, len([1 for w in info["warnings"] if finalise.item_id(*w) in ck])))
+    chips = ('<div class="tally"><span class="bad">%s<strong>%d</strong> Must fix</span><span class="warn">%s<strong>%d</strong> Warnings</span>'
+             '<span class="info">%s<strong>%d</strong> Info</span><span class="ok">%s<strong>%d</strong> Checked</span></div>'
+             % (icon("circle-x", 16), n_must, icon("triangle-alert", 16), n_warn - len([1 for x in entries if x[5] == "warn" and x[4] in ck]), icon("info", 16), n_info,
+                icon("circle-check", 16), len([1 for w in info["warnings"] if finalise.item_id(*w) in ck])))
     b += chips
     b += ('<div class="filters" id="review-filters"><label for="review-type">Type</label><select id="review-type"><option value="">All types</option>%s</select>'
-          '<label for="review-carer">Carer</label><input type="search" id="review-carer" placeholder="Search carers">'
           '<a class="toggle" href="%s">%s</a></div>'
           % ("".join('<option>%s</option>' % e(t_) for t_ in types), "/review" if show_checked else "/review?show=checked",
              "Hide checked" if show_checked else "Show checked"))
@@ -976,7 +1142,9 @@ def render_review(st: State, csrf: str = "", q: Optional[dict] = None, notice: s
                 who = "<a href=\"/carer/%s\">%s</a>" % (e(c), e(res.names.get(k, c))) if k else e(c)
                 b += "<tr><td>%s</td><td>%s</td></tr>" % (who, e(d))
             b += "</table>"
-    return page("Review carers and exceptions", b, st)
+    search = ('<div class="search">%s<input type="search" id="review-carer" placeholder="Filter by carer" aria-label="Filter by carer" autocomplete="off"></div>'
+              % icon("search", 18))
+    return page("Review carers and exceptions", b, st, search=search)
 
 
 def _carer_options(st: State, selected: str = "") -> str:
@@ -1004,21 +1172,28 @@ def render_adjustments(st: State, csrf: str, selected: str = "", errors: Optiona
             b += '<div class="msg err"><ul>%s</ul>Nothing was saved.</div>' % "".join("<li>%s</li>" % e(x) for x in errors)
         if st.adj_dir is not None:
             sel = mine.get("carer", selected)
+            errs = errors if kind_err == kind else []
+            fa, fe = (lambda n: chrome.field_attrs(errs, n)), (lambda n: chrome.field_error(errs, n))
             f = '<form class="card" method="post" action="/adjust/%s">%s' % (kind, csrf)
-            f += '<label>Carer</label><select name="carer" required><option value="">Choose...</option>%s</select>' % _carer_options(st, sel)
-            f += ('<label>Date%s</label><input type="date" name="date" min="%s" max="%s" value="%s"%s>'
-                  % (" (optional)" if kind == "hours_adjustments" else "", inp.period_start.isoformat(), inp.period_end.isoformat(),
-                     e(mine.get("date", "")), "" if kind == "hours_adjustments" else " required"))
+            f += ('<label for="%s-carer">Carer</label><select id="%s-carer" name="carer" required%s><option value="">Choose...</option>%s</select>%s'
+                  % (kind, kind, fa("carer"), _carer_options(st, sel), fe("carer")))
+            f += ('<label for="%s-date">Date%s</label><input id="%s-date" type="date" name="date" min="%s" max="%s" value="%s"%s%s>%s'
+                  % (kind, " (optional)" if kind == "hours_adjustments" else "", kind, inp.period_start.isoformat(), inp.period_end.isoformat(),
+                     e(mine.get("date", "")), "" if kind == "hours_adjustments" else " required", fa("date"), fe("date")))
             if kind == "hours_adjustments":
-                f += '<label>Minutes (signed whole number)</label><input name="minutes" inputmode="numeric" value="%s" required>' % e(mine.get("minutes", ""))
+                f += ('<label for="%s-minutes">Minutes (signed whole number)</label><input id="%s-minutes" name="minutes" inputmode="numeric" value="%s" required%s>%s'
+                      % (kind, kind, e(mine.get("minutes", "")), fa("minutes"), fe("minutes")))
             else:
-                f += '<label>Miles (signed)</label><input name="miles" inputmode="decimal" value="%s" required>' % e(mine.get("miles", ""))
+                f += ('<label for="%s-miles">Miles (signed)</label><input id="%s-miles" name="miles" inputmode="decimal" value="%s" required%s>%s'
+                      % (kind, kind, e(mine.get("miles", "")), fa("miles"), fe("miles")))
             if kind == "mileage_adjustments":
-                f += '<label>Kind</label><select name="kind">%s</select>' % "".join(
-                    '<option value="%s"%s>%s</option>' % (k, " selected" if mine.get("kind") == k else "", k) for k in MILEAGE_KINDS)
-            f += '<label>Reason</label><input name="reason" maxlength="300" value="%s" required>' % e(mine.get("reason", ""))
-            f += '<label>Approved by</label><input name="approved_by" maxlength="300" value="%s" required>' % e(mine.get("approved_by", ""))
-            b += f + '<button type="submit">Add row</button></form>'
+                f += '<label for="%s-kind">Kind</label><select id="%s-kind" name="kind"%s>%s</select>%s' % (kind, kind, fa("kind"), "".join(
+                    '<option value="%s"%s>%s</option>' % (k, " selected" if mine.get("kind") == k else "", k) for k in MILEAGE_KINDS), fe("kind"))
+            f += ('<label for="%s-reason">Reason</label><input id="%s-reason" name="reason" maxlength="300" value="%s" required%s>%s'
+                  % (kind, kind, e(mine.get("reason", "")), fa("reason"), fe("reason")))
+            f += ('<label for="%s-by">Approved by</label><input id="%s-by" name="approved_by" maxlength="300" value="%s" required autocomplete="name"%s>%s'
+                  % (kind, kind, e(_name_default(st, mine, "approved_by")), fa("approved_by"), fe("approved_by")))
+            b += f + '<button type="submit">%sAdd row</button></form>' % icon("plus", 14)
         path = _form_path(st, kind) if st.adj_dir is not None else None
         if path is not None and path.exists():
             header_row, rows = read_raw(path)
@@ -1155,7 +1330,7 @@ def _notice(q: dict) -> str:
     return ""
 
 
-def render_proposals(st: State, csrf: str, q: Optional[dict] = None, errors: Optional[List[str]] = None, err_id: str = "") -> str:
+def render_proposals(st: State, csrf: str, q: Optional[dict] = None, errors: Optional[List[str]] = None, err_id: str = "", form: Optional[Dict[str, str]] = None) -> str:
     b = _error_box(st) + _notice(q or {})
     if not _plan_ready(st):
         return page("Proposals", b + "<p>No carer-days are built, so there are no proposals.</p>", st)
@@ -1191,14 +1366,21 @@ def render_proposals(st: State, csrf: str, q: Optional[dict] = None, errors: Opt
                       e(_miles(shown)), e("" if gbp is None else gbp), e(p.method), e(p.state), e(p.notes)))
         b += "</table>"
         if st.adj_dir is not None:
+            mine = form if (form and err_id == aid) else {}
+            errs = errors if err_id == aid else []
+            fa, fe = (lambda n: chrome.field_attrs(errs, n)), (lambda n: chrome.field_error(errs, n))
             b += ('<form class="card" method="post" action="/decide">%s<input type="hidden" name="action_id" value="%s">'
-                  '<label>Decided by</label><input name="decided_by" maxlength="300" required>'
-                  '<label>Reason</label><input name="reason" maxlength="300" required>'
-                  '<label>Edited miles (optional, a change with the proposal\'s sign; single-carer actions only)</label>'
-                  '<input name="edited_miles" inputmode="decimal">'
-                  '<button type="submit" name="decision" value="approved">Approve</button> '
-                  '<button type="submit" name="decision" value="rejected">Reject</button> '
-                  '<a href="/replace?action=%s">Replace this action</a></form>' % (csrf, e(aid), e(aid)))
+                  '<label for="by-%s">Decided by</label><input id="by-%s" name="decided_by" maxlength="300" required autocomplete="name" value="%s"%s>%s'
+                  '<label for="why-%s">Reason</label><input id="why-%s" name="reason" maxlength="300" required value="%s"%s>%s'
+                  '<label for="ed-%s">Edited miles (optional, a change with the proposal\'s sign; single-carer actions only)</label>'
+                  '<input id="ed-%s" name="edited_miles" inputmode="decimal" value="%s"%s>%s'
+                  '<button type="submit" name="decision" value="approved">%sApprove</button> '
+                  '<button type="submit" name="decision" value="rejected" class="secondary">%sReject</button>%s '
+                  '<a href="/replace?action=%s">Replace this action</a></form>' % (
+                      csrf, e(aid), e(aid), e(aid), e(_name_default(st, mine, "decided_by")), fa("decided_by"), fe("decided_by"),
+                      e(aid), e(aid), e(mine.get("reason", "")), fa("reason"), fe("reason"),
+                      e(aid), e(aid), e(mine.get("edited_miles", "")), fa("edited_miles"), fe("edited_miles"),
+                      icon("circle-check", 14), icon("circle-x", 14), fe("decision"), e(aid)))
     drows = _decision_rows(st)
     if drows:
         b += "<h2>Decisions recorded (read-only)</h2><table><tr><th>Row</th><th>Action</th><th>Decision</th><th class=\"n\">Edited miles</th><th>Decided by</th><th>Reason</th><th>At</th></tr>"
@@ -1283,10 +1465,12 @@ def render_mileage(st: State) -> str:
     def known_total(field):
         return format(tot[field], ",.2f") if any(r[field] is not None for r in rows) else "—"
 
-    summary = ('<div class="metrics"><div>Pay line uses<strong>%s</strong></div>'
-               '<div>Known office miles<strong>%s</strong></div><div>Known rules miles<strong>%s</strong></div>'
-               '<div>Missing rules miles<strong>%d of %d</strong></div></div>'
-               % (e(st.inp.mileage_mode.title()), known_total("office"), known_total("rules"), unknown_rules, len(rows)))
+    summary = ('<div class="stats">'
+               + chrome.stat_card("route", "Pay line uses", e(st.inp.mileage_mode.title()), "Which figure is paid")
+               + chrome.stat_card("hand-coins", "Known office miles", known_total("office"), "CareLineLive booked plus adjustments", "info")
+               + chrome.stat_card("car", "Known rules miles", known_total("rules"), "Visit to visit journeys")
+               + chrome.stat_card("triangle-alert", "Missing rules miles", "%d of %d" % (unknown_rules, len(rows)), "Carers with no measured journeys", "warn")
+               + '</div>')
     missing = sum(len(ids) for reason, ids in review_bookings.excluded(st).items() if reason != review_bookings.EXPECTED)
     if missing:
         summary += ('<p class="flow-warning">The route calculation skipped %d bookings with missing travel information. '
@@ -1314,18 +1498,18 @@ def render_travel(st: State) -> str:
 def _text(form: Dict[str, str], name: str, label: str, errs: List[str]) -> str:
     t = clean(form.get(name, ""))
     if not t:
-        errs.append("%s is required." % label)
+        errs.append(Err("%s is required." % label, name))
     elif len(t) > MAX_TEXT:
-        errs.append("%s is too long (%d characters at most)." % (label, MAX_TEXT))
+        errs.append(Err("%s is too long (%d characters at most)." % (label, MAX_TEXT), name))
     return t
 
 
 def _pick_date(form: Dict[str, str], st: State, errs: List[str]):
     d = parse_date(form.get("date", "").strip()) if form.get("date", "").strip() else None
     if d is None:
-        errs.append("A readable date is required.")
+        errs.append(Err("A readable date is required.", "date"))
     elif not st.inp.period_start <= d <= st.inp.period_end:
-        errs.append("The date must be inside the period (%s to %s)." % (st.inp.period_start.isoformat(), st.inp.period_end.isoformat()))
+        errs.append(Err("The date must be inside the period (%s to %s)." % (st.inp.period_start.isoformat(), st.inp.period_end.isoformat()), "date"))
         return None
     return d
 
@@ -1361,10 +1545,10 @@ def validate_action(kind: str, form: Dict[str, str], multi: Dict[str, List[str]]
         picked = [c for c in multi.get("carers", []) if c]
         keys = [_key_of(st, c) for c in picked]
         if not picked or any(k is None or k not in on for k in keys):
-            errs.append("Choose which of the booking's carers are affected.")
+            errs.append(Err("Choose which of the booking's carers are affected.", "carers"))
         trav = form.get("travelled_before_cancel", "").strip().lower()
         if trav not in ("yes", "no"):
-            errs.append("Say whether the carer travelled before the cancellation.")
+            errs.append(Err("Say whether the carer travelled before the cancellation.", "travelled_before_cancel"))
         if not errs:
             coded_on = [k for k in on if k in st.res.codes]
             if set(keys) == set(coded_on):
@@ -1375,29 +1559,29 @@ def validate_action(kind: str, form: Dict[str, str], multi: Dict[str, List[str]]
     elif kind == "add_carer_to_visit":
         k = _key_of(st, form.get("carer", ""))
         if k is None:
-            errs.append("Choose a carer from the list.")
+            errs.append(Err("Choose a carer from the list.", "carer"))
         elif k in on:
-            errs.append("That carer is already on the booking.")
+            errs.append(Err("That carer is already on the booking.", "carer"))
         if not errs:
             rows.append(dict(base, carer=_safe(_name_of(st, k))))
     else:  # not_driving
         d = _pick_date(form, st, errs)
         ka, kb = _key_of(st, form.get("carer", "")), _key_of(st, form.get("other_carer", ""))
         if ka is None or kb is None or ka == kb:
-            errs.append("Choose two different carers from the list.")
+            errs.append(Err("Choose two different carers from the list.", "other_carer"))
         drv = form.get("driver", "")
         if drv not in (form.get("carer", ""), form.get("other_carer", "")) or not drv:
-            errs.append("Say which of the two carers drove.")
+            errs.append(Err("Say which of the two carers drove.", "driver"))
         shared: List[str] = []
         if d is not None and ka and kb and ka != kb:
             shared = suggest.shared_between(book, d, ka, kb)
             if not shared:
-                errs.append("The two carers have no visits in common that day.")
+                errs.append(Err("The two carers have no visits in common that day.", "other_carer"))
         picked = [x for x in multi.get("bk", []) if x]
         if picked and any(x not in shared for x in picked):
-            errs.append("A chosen visit is not shared by both carers that day.")
+            errs.append(Err("A chosen visit is not shared by both carers that day.", "bk"))
         if shared and not picked and "bk_shown" in form:
-            errs.append("Choose at least one shared visit.")
+            errs.append(Err("Choose at least one shared visit.", "bk"))
         if not errs:
             ids = "" if not picked or set(picked) == set(shared) else ";".join(picked)
             rows.append(dict(base, date=d.isoformat(), carer=_safe(_name_of(st, ka)), other_carer=_safe(_name_of(st, kb)),
@@ -1435,7 +1619,7 @@ def validate_decision(form: Dict[str, str], st: State) -> Tuple[Optional[dict], 
         errs.append("That action has no proposal to decide on.")
     dec = form.get("decision", "").strip().lower()
     if dec not in ("approved", "rejected"):
-        errs.append("Choose Approve or Reject.")
+        errs.append(Err("Choose Approve or Reject.", "decision"))
     by = _text(form, "decided_by", "Decided by", errs)
     reason = _text(form, "reason", "A reason", errs)
     edited = ""
@@ -1447,9 +1631,9 @@ def validate_decision(form: Dict[str, str], st: State) -> Tuple[Optional[dict], 
                 raise ValueError
             edited = format(m.normalize(), "f")
         except Exception:
-            errs.append("Edited miles must be a number (a change; a deduction is negative).")
+            errs.append(Err("Edited miles must be a number (a change; a deduction is negative).", "edited_miles"))
         if nprops != 1 and not errs:
-            errs.append("Edited miles can only be used on an action with a single proposal.")
+            errs.append(Err("Edited miles can only be used on an action with a single proposal.", "edited_miles"))
     if errs:
         return None, errs
     return {"action_id": aid, "decision": dec, "edited_miles": edited, "reason": _safe(reason), "decided_by": _safe(by),
@@ -1491,25 +1675,28 @@ def render_action_form(st: State, csrf: str, kind: str, v: Dict[str, object], er
                  e(bk.day.strftime("%A %d %B")), e(itinerary.interval(visit)), e(bid), e(bk.client_id or "Unavailable")))
         if kind == "cancel_visit":
             opts = [(_code_of(st, k), _carer_label(st, k)) for k in v_on if k in st.res.codes]
-            f += "<label>Carers affected (default: all allocated)</label>" + _checks("carers", gl("carers"), opts, True)
+            f += "<label>Carers affected (default: all allocated)</label>" + _checks("carers", gl("carers"), opts, True) + chrome.field_error(errors, "carers")
             tr = gs("travelled_before_cancel") or "no"
             f += '<label>Travelled before the cancellation?</label><select name="travelled_before_cancel">%s</select>' % "".join(
                 '<option value="%s"%s>%s</option>' % (x, " selected" if tr == x else "", x) for x in ("no", "yes"))
         else:
             others = [(c, "%s (%s)" % (n, c)) for n, c in sorted(((st.res.names.get(k, k), c) for k, c in st.res.codes.items()
                                                               if k not in v_on and not c.startswith("U")), key=lambda t: t[0].casefold())]
-            f += '<label>Carer to add</label><select name="carer" required><option value="">Choose...</option>%s</select>' % "".join(
-                '<option value="%s"%s>%s</option>' % (e(c), " selected" if gs("carer") == c else "", e(lab)) for c, lab in others)
+            f += '<label for="act-carer">Carer to add</label><select id="act-carer" name="carer" required%s><option value="">Choose...</option>%s</select>%s' % (
+                chrome.field_attrs(errors, "carer"), "".join(
+                    '<option value="%s"%s>%s</option>' % (e(c), " selected" if gs("carer") == c else "", e(lab)) for c, lab in others), chrome.field_error(errors, "carer"))
     else:
         ka, kb = _key_of(st, gs("carer")), _key_of(st, gs("other_carer"))
         d = parse_date(gs("date")) if gs("date") else None
-        f += ('<label>Date</label><input type="date" name="date" min="%s" max="%s" value="%s" required>' % (
-            st.inp.period_start.isoformat(), st.inp.period_end.isoformat(), e(d.isoformat() if d else "")))
+        f += ('<label for="act-date">Date</label><input id="act-date" type="date" name="date" min="%s" max="%s" value="%s" required%s>%s' % (
+            st.inp.period_start.isoformat(), st.inp.period_end.isoformat(), e(d.isoformat() if d else ""), chrome.field_attrs(errors, "date"), chrome.field_error(errors, "date")))
         carers = sorted(((st.res.names.get(k, k), c) for k, c in st.res.codes.items() if not c.startswith("U")), key=lambda t: t[0].casefold())
         sel = lambda cur: "".join('<option value="%s"%s>%s (%s)</option>' % (e(c), " selected" if cur == c else "", e(n), e(c)) for n, c in carers)
-        f += '<label>Carer</label><select name="carer" required><option value="">Choose...</option>%s</select>' % sel(gs("carer"))
-        f += '<label>Other carer</label><select name="other_carer" required><option value="">Choose...</option>%s</select>' % sel(gs("other_carer"))
-        f += "<label>Who drove?</label>"
+        f += '<label for="act-carer">Carer</label><select id="act-carer" name="carer" required%s><option value="">Choose...</option>%s</select>%s' % (
+            chrome.field_attrs(errors, "carer"), sel(gs("carer")), chrome.field_error(errors, "carer"))
+        f += '<label for="act-other">Other carer</label><select id="act-other" name="other_carer" required%s><option value="">Choose...</option>%s</select>%s' % (
+            chrome.field_attrs(errors, "other_carer"), sel(gs("other_carer")), chrome.field_error(errors, "other_carer"))
+        f += "<label>Who drove?</label>" + chrome.field_error(errors, "driver")
         for c, lab in ((gs("carer"), "the first carer"), (gs("other_carer"), "the other carer")):
             if c:
                 f += '<label class="chk"><input type="radio" name="driver" value="%s"%s> %s (%s)</label>' % (
@@ -1522,9 +1709,12 @@ def render_action_form(st: State, csrf: str, kind: str, v: Dict[str, object], er
                     itinerary.visit_label(book.visit_template[x], st.client_names), book.visit_template[x].btype)) for x in shared]
             f += '<input type="hidden" name="bk_shown" value="1"><label>Shared visits (default: all)</label>' + (
                 _checks("bk", gl("bk"), opts, True) if opts else "<p>The two carers have no visits in common that day.</p>")
-    f += '<label>Reason</label><input name="reason" maxlength="%d" value="%s" required>' % (MAX_TEXT, e(gs("reason")))
-    f += '<label>Entered by</label><input name="entered_by" maxlength="%d" value="%s" required>' % (MAX_TEXT, e(gs("entered_by")))
-    f += '<button type="submit">Propose change</button></form>'
+    fa, fe = (lambda n: chrome.field_attrs(errors, n)), (lambda n: chrome.field_error(errors, n))
+    f += ('<label for="act-reason">Reason</label><input id="act-reason" name="reason" maxlength="%d" value="%s" required%s>%s'
+          % (MAX_TEXT, e(gs("reason")), fa("reason"), fe("reason")))
+    f += ('<label for="act-by">Entered by</label><input id="act-by" name="entered_by" maxlength="%d" value="%s" required autocomplete="name"%s>%s'
+          % (MAX_TEXT, e(gs("entered_by") or getattr(st, "reviewer", "")), fa("entered_by"), fe("entered_by")))
+    f += '<button type="submit">%sPropose change</button></form>' % icon("check", 14)
     if kind == "not_driving":
         f += ('<form method="get" action="/notdriving"><input type="hidden" name="carer" value="%s"><input type="hidden" name="date" value="%s">'
               '<label>Other carer</label><select name="other"><option value="">Choose...</option>%s</select>'
@@ -1637,14 +1827,20 @@ class Handler(BaseHTTPRequestHandler):
             rest = {k: v for k, v in q.items() if k != "t"}
             where = parts.path + ("?" + urlencode(rest, doseq=True) if rest else "")
             return self._redirect(where, [("Set-Cookie", "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (COOKIE, self.server.token))])
-        if not self._cookie_ok():
-            return self._text(403, "Open the link printed in the terminal (it carries this run's token).")
         path = parts.path
-        st: State = self.server.state
+        # The stylesheet and script hold no data, so the "open the link" page can use them before a session exists.
         if path == "/static/app.css":
             return self._send(200, "text/css; charset=utf-8", CSS.encode())
+        if path == "/static/boot.js":
+            return self._send(200, "application/javascript; charset=utf-8", BOOT.encode())
         if path == "/static/app.js":
             return self._send(200, "application/javascript; charset=utf-8", JS.encode())
+        if not self._cookie_ok():
+            return self._html(friendly_page(
+                "Open the link", "Open the link from the terminal",
+                ["This page needs the private link that the payroll tool printed in the terminal when it started.",
+                 "Copy that whole link (it ends with ?t= and a code) into this browser. Each run has its own link."], "403"), 403)
+        st: State = self.server.state
         with st.lock:
             csrf = _csrf(self)
             if path == "/upload" or (st.res is None and st.blank and path == "/"):
@@ -1652,7 +1848,7 @@ class Handler(BaseHTTPRequestHandler):
             if st.res is None:
                 return self._html(page("Payroll", _error_box(st) or "<p>No results yet.</p>", st), 200)
             if path == "/":
-                return self._html(render_overview(st, csrf))
+                return self._html(render_overview(st, csrf, q))
             if path == "/final":
                 return self._html(page("Final review", review_flow.final_review(st, csrf), st))
             if path == "/validate":
@@ -1662,7 +1858,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/export":
                 return self._html(render_export(st, csrf))
             if path == "/carers":
-                return self._html(render_carers(st))
+                return self._html(render_carers(st, q))
             if path == "/review":
                 return self._html(render_review(st, csrf, q))
             if path == "/adjustments":
@@ -1754,6 +1950,7 @@ class Handler(BaseHTTPRequestHandler):
             csrf = _csrf(self)
             if st.adj_dir is None:
                 return self._html(render_adjustments(st, csrf), 403)
+            remember_name(st, form.get("approved_by", ""))
             vals, errs = validate_form(kind, form, st)
             if errs:
                 return self._html(render_adjustments(st, csrf, errors=errs, kind_err=kind, form=form), 400)
@@ -1785,13 +1982,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._text(403, "Missing or wrong CSRF token.")
         except InputError as ex:
             with st.lock:
-                return self._html(render_upload(st, csrf, str(ex)), 400)
+                return self._html(render_upload(st, csrf, str(ex), upload_inputs.text_fields(self.headers.get("Content-Type", ""), body)), 400)
+        kept = upload_inputs.text_fields(self.headers.get("Content-Type", ""), body)
+        remember_name(st, kept.get("period_by", "") or kept.get("rates_by", ""))
         with st.lock:
             if st.res is not None and not replace:
-                return self._html(render_upload(st, csrf, "A draft is already open. Tick the box to replace it and discard its edits."), 400)
+                return self._html(render_upload(st, csrf, "A draft is already open. Tick the box to replace it and discard its edits.", kept), 400)
             st.start_upload(period, files, rates)
             if st.upload is None or st.upload["files"] is not files:
-                return self._html(render_upload(st, csrf, st.error or "The run failed. Check the files."), 400)
+                return self._html(render_upload(st, csrf, st.error or "The run failed. Check the files.", kept), 400)
         return self._redirect("/")
 
     def _post_export(self, st: State, form: Dict[str, str]) -> None:
@@ -1824,16 +2023,17 @@ class Handler(BaseHTTPRequestHandler):
         else:
             name = " ".join((form.get("reviewer") or st.reviewer or "").split())[:100]
             if not name:
-                return self._html(render_review(st, csrf, {}, "Enter your name so the check is recorded against someone."), 400)
+                return self._html(render_review(st, csrf, {}, "Enter your name so the check is recorded against someone.", iid), 400)
             st.reviewer = name
             st.checked[iid] = {"by": name, "at": datetime.now().strftime("%Y-%m-%d %H:%M")}
         return self._redirect("/review#i-" + iid)
 
     def _post_rates(self, st: State, kind: str, form: Dict[str, str]) -> None:
         csrf = _csrf(self)
+        remember_name(st, form.get("changed_by", ""))
         changes, errs = validate_rate_edit(kind, form, st)
         if errs:
-            return self._html(render_settings(st, csrf, errs), 400)
+            return self._html(render_settings(st, csrf, errs, kind, form), 400)
         u, by, at = st.upload, clean(form.get("changed_by", ""))[:100], datetime.now().strftime("%Y-%m-%d %H:%M")
         before = (dict(u["rates"]), dict(u["carer_edits"]), list(u["rate_log"]), st.res)
         if kind == "company":
@@ -1849,11 +2049,12 @@ class Handler(BaseHTTPRequestHandler):
         st.run()
         if st.runs == runs:  # the run failed: undo the edit
             u["rates"], u["carer_edits"], u["rate_log"] = before[0], before[1], before[2]
-            return self._html(render_settings(st, csrf, [st.error or "The run failed."]), 400)
+            return self._html(render_settings(st, csrf, [st.error or "The run failed."], kind, form), 400)
         return self._redirect("/settings?saved=1")
 
     def _post_entry(self, st: State, kind: str, form: Dict[str, str]) -> None:
         csrf = _csrf(self)
+        remember_name(st, form.get("approved_by", ""))
         vals, errs = validate_entry(kind, form, st)
         if not errs:
             fname, header, _label = ENTRY_FORMS[kind]
@@ -1870,6 +2071,7 @@ class Handler(BaseHTTPRequestHandler):
         csrf = _csrf(self)
         if st.adj_dir is None:
             return self._html(render_action_form(st, csrf, kind, {}), 403)
+        remember_name(st, form.get("entered_by", ""))
         rows, errs = validate_action(kind, form, multi, st)
         values = dict(form, carers=multi.get("carers", []), bk=multi.get("bk", []))
         if errs:
@@ -1888,14 +2090,15 @@ class Handler(BaseHTTPRequestHandler):
         csrf = _csrf(self)
         if st.adj_dir is None:
             return self._html(render_proposals(st, csrf), 403)
+        remember_name(st, form.get("decided_by", ""))
         vals, errs = validate_decision(form, st)
         if errs:
-            return self._html(render_proposals(st, csrf, None, errs, form.get("action_id", "")), 400)
+            return self._html(render_proposals(st, csrf, None, errs, form.get("action_id", ""), form), 400)
         try:
             append_checked(st, "decisions", vals)
         except (InputError, OSError) as ex:
             msg = str(ex) if isinstance(ex, InputError) else "The file could not be written."
-            return self._html(render_proposals(st, csrf, None, [msg], form.get("action_id", "")), 400)
+            return self._html(render_proposals(st, csrf, None, [msg], form.get("action_id", ""), form), 400)
         st.run()
         return self._redirect("/proposals?saved=%s" % vals["action_id"])
 

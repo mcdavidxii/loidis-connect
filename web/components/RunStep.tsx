@@ -6,8 +6,8 @@ import { DAY_LABELS, type PreflightResult, type SettingsFile } from "@/lib/types
 import { addDays, niceDate } from "@/lib/time";
 import { isMonday, mondayOf, nextMondays, todayIso } from "@/lib/schedules";
 import { useApp } from "./AppProvider";
-import { IconLock, IconPlay, IconRerun } from "./icons";
-import { Button, Notice, PageHeader, RadioRow, Section, inputCls } from "./ui";
+import { IconLock, IconPlay, IconRerun, IconSchedule, IconSliders, IconSparkles, IconTimeCritical, IconWarning } from "./icons";
+import { Button, Notice, PageHeader, RadioRow, Section, inputCls, tableCls, tdCls, thCls } from "./ui";
 
 const COSTS: { pence: number; label: string; text: string }[] = [
   { pence: 300, label: "More changes", text: "Biggest savings, longest list" },
@@ -43,14 +43,14 @@ function AvailabilityReview({ result }: { result: PreflightResult }) {
       )}
       <p className="text-sm">{result.summary.visits} bookings · {result.summary.assigned_carers} booked carers · week starting {niceDate(result.week_start)}</p>
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className={tableCls}>
           <caption className="mb-2 text-left font-semibold">Staffing by actual booking branch and day</caption>
-          <thead><tr className="border-b border-line"><th className="p-2">Branch / date</th><th className="p-2">Booked carers</th><th className="p-2">Allowed by saved availability</th></tr></thead>
+          <thead><tr><th scope="col" className={thCls}>Branch / date</th><th scope="col" className={thCls}>Booked carers</th><th scope="col" className={thCls}>Allowed by saved availability</th></tr></thead>
           <tbody>{result.branches.map((row) => (
-            <tr key={`${row.branch}-${row.date}`} className="border-b border-line align-top">
-              <th scope="row" className="p-2 font-medium">{row.branch || "Branch not set"}<br />{DAY_LABELS[row.day]} {niceDate(row.date)}</th>
-              <td className="p-2">{row.booked_carers.join(", ") || "None"}<div className="text-muted">{hours(row.booked_hours)} booked</div></td>
-              <td className="p-2">{row.eligible_carers.join(", ") || "None"}<div className="text-muted">{hours(row.eligible_hours)} saved availability</div></td>
+            <tr key={`${row.branch}-${row.date}`}>
+              <th scope="row" className={`${tdCls} font-medium`}>{row.branch || "Branch not set"}<br />{DAY_LABELS[row.day]} {niceDate(row.date)}</th>
+              <td className={tdCls}>{row.booked_carers.join(", ") || "None"}<div className="text-muted">{hours(row.booked_hours)} booked</div></td>
+              <td className={tdCls}>{row.eligible_carers.join(", ") || "None"}<div className="text-muted">{hours(row.eligible_hours)} saved availability</div></td>
             </tr>
           ))}</tbody>
         </table>
@@ -144,8 +144,8 @@ export function RunStep() {
         </div>
       )}
 
-      <Section title="What do you want to plan?">
-        <fieldset className="grid gap-2 sm:grid-cols-2">
+      <Section title="What do you want to plan?" icon={<IconSchedule />}>
+        <fieldset className="grid gap-2 md:grid-cols-2">
           <legend className="sr-only">What to plan</legend>
           <RadioRow name="source" checked={!fromSchedules} onChange={() => setSource("bookings")} title="This week's bookings" text="Upload them on the Upload screen" />
           <RadioRow name="source" checked={fromSchedules} onChange={() => setSource("schedules")} title="A future week from client schedules (draft)" text="Plan a week CareLineLive has not generated yet" />
@@ -196,8 +196,8 @@ export function RunStep() {
         )}
       </Section>
 
-      <Section title="What do you want?">
-        <fieldset className="grid gap-2 sm:grid-cols-2">
+      <Section title="What do you want?" icon={<IconSparkles />}>
+        <fieldset className="grid gap-2 md:grid-cols-2">
           <legend className="sr-only">What to plan</legend>
           <RadioRow name="mode" checked={mode === "new"} onChange={() => setMode("new")} title="Plan the whole week" text={fromSchedules ? "A draft is always the whole week" : draftFile ? "Not available while a draft is uploaded" : "Plan every booking from scratch"} disabled={fromSchedules || Boolean(draftFile)} />
           <RadioRow name="mode" checked={mode === "improve" && !fromSchedules} onChange={() => setMode("improve")} title="Improve my rota" text={draftFile ? "Chosen because you uploaded a draft to check against" : "Suggest a short list of changes to your rota"} disabled={fromSchedules} />
@@ -207,9 +207,10 @@ export function RunStep() {
       {mode === "improve" && !fromSchedules && (
         <Section
           title="How many changes?"
+          icon={<IconSliders />}
           info="A change is only suggested if it saves enough to be worth making by hand. The options mean about £3, £5, £10 or £20 saved per change; a carer's paid time costs about 21p a minute, so £10 is roughly 48 minutes. A lower amount gives a longer list."
         >
-          <fieldset className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <fieldset className="grid gap-2 md:grid-cols-2 desk:grid-cols-4">
             <legend className="sr-only">How many changes</legend>
             {COSTS.map((c) => (
               <RadioRow
@@ -226,7 +227,7 @@ export function RunStep() {
       )}
 
       {needsReview && (
-        <Section title="Review availability before improving">
+        <Section title="Review availability before improving" icon={<IconWarning />}>
           <p className="mb-3 text-sm text-muted">Compare this CSV with the availability currently in Settings. Check saved days off, hours and day limits before asking for suggestions. This review does not fetch leave or availability from CareLineLive.</p>
           {checking && <p role="status" className="text-sm">Checking bookings against saved availability…</p>}
           {currentPreview?.error && <Notice tone="bad" title="Availability review did not finish">{currentPreview.error}</Notice>}
@@ -240,9 +241,9 @@ export function RunStep() {
         </Section>
       )}
 
-      <Section title="Planning time">
+      <Section title="Planning time" icon={<IconTimeCritical />}>
         {needsReview && <p className="mb-3 text-sm text-muted">Improve runs several daily searches to validate and retain starting coverage, then try repairs.</p>}
-        <fieldset className="grid gap-2 sm:grid-cols-2">
+        <fieldset className="grid gap-2 md:grid-cols-2">
           <legend className="sr-only">Planning time</legend>
           {SEARCH.map((o) => (
             <RadioRow

@@ -3,8 +3,8 @@
 .day-header select { width: auto; max-width: 100% }
 .day-header { margin: 20px 0 8px }
 .day-intro { margin: 0 0 14px; font-size: 13px }
-.workday { background: white; margin-bottom: 10px; border-radius: 12px; box-shadow: var(--shadow) }
-.workday > summary { padding: 16px 20px; border-radius: 12px; color: var(--brand) }
+.workday { background: var(--surface); margin-bottom: 10px; border-radius: 14px; border: 1px solid var(--line) }
+.workday > summary { padding: 14px 20px; border-radius: 14px; color: var(--brand); min-height: 44px }
 .workday > summary:hover { background: var(--soft) }
 .workday time { display: inline-block; color: var(--ink); min-width: 170px; margin-left: 6px }
 .workday summary span { display: inline-block; font-size: 13px; font-weight: 400; color: var(--muted) }
@@ -31,18 +31,6 @@
   .stop { grid-template-columns: 1fr; gap: 6px; padding: 12px 0 }
   .when small { display: inline; margin-left: 8px }
 }
-.menu-toggle { display: none }
-@media (max-width: 800px) {
-  .sidebar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center }
-  .sidebar nav, .sidebar .storage { grid-column: 1/-1 }
-  .menu-toggle:not([hidden]) { display: block; font-size: 12px; padding: 6px 10px }
-  .menu-toggle:not([hidden])[aria-expanded=false] + nav { display: none }
-  .sidebar .flow-nav-label { width: 100%; margin: 0; padding: 4px }
-  .flow-guide { gap: 6px; margin-bottom: 14px }
-  .flow-guide nav { gap: 4px 12px }
-  .flow-guide nav a { padding: 4px 0 }
-}
-
 /* Rota booking palette from web/app/globals.css. */
 .bt-morning { --fill: #fef3c7; --text: #78350f; --border: #f59e0b }
 .bt-lunch { --fill: #dcfce7; --text: #14532d; --border: #22c55e }
@@ -52,7 +40,7 @@
 .bt-respite { --fill: #ccfbf1; --text: #134e4a; --border: #2dd4bf }
 .bt-night { --fill: #e2e8f0; --text: #0f172a; --border: #64748b }
 .bt-other { --fill: #f3f4f6; --text: #1f2937; --border: #9ca3af }
-.roster-panel { background: white; box-shadow: var(--shadow); padding: 16px; border-radius: 12px; margin-bottom: 18px }
+.roster-panel { background: var(--surface); border: 1px solid var(--line); padding: 16px; border-radius: 14px; margin-bottom: 18px; max-width: 100% }
 .roster-tools, .key, .selection, .zoom { display: flex; gap: 8px 14px; align-items: center; flex-wrap: wrap }
 .roster-tools { justify-content: space-between; margin-bottom: 12px }
 .key, .selection { font-size: 12px; color: var(--muted) }
@@ -60,13 +48,13 @@
 .key span::before { content: ''; background: var(--fill); border: 1px solid var(--border); border-radius: 3px; width: 11px; height: 11px }
 .cancel-key { --fill: #fff7ed; --border: #b45309 }
 .key .cancel-key::before { border-style: dashed }
-.zoom { background: var(--hover); gap: 0; padding: 3px; border-radius: 9px }
-.zoom button { min-height: 26px; font-size: 12px; background: transparent; color: var(--muted); padding: 3px 10px }
-.zoom button[aria-pressed=true] { background: white; color: var(--ink); box-shadow: var(--shadow) }
-.schedule { --gutter: 174px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; max-height: 390px; scroll-padding-left: var(--gutter); scroll-padding-top: 32px }
+.zoom { background: var(--canvas); gap: 0; padding: 3px; border-radius: 9px }
+.zoom button { min-height: 28px; font-size: 12px; background: transparent; color: var(--muted); padding: 3px 10px; border: 0 }
+.zoom button[aria-pressed=true] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, .08) }
+.schedule { --gutter: 174px; max-width: 100%; overflow: auto; border: 1px solid var(--line); border-radius: 12px; max-height: 390px; scroll-padding-left: var(--gutter); scroll-padding-top: 32px }
 .track-row { display: flex; width: max-content; min-width: 100%; border-bottom: 1px solid var(--line) }
 .track-row:last-child { border: 0 }
-.gutter { display: flex; align-items: center; justify-content: space-between; position: sticky; left: 0; z-index: 3; width: var(--gutter); flex: none; background: white; border-right: 1px solid var(--line); padding: 4px 12px; font-weight: 600; color: var(--ink); text-decoration: none; font-size: 13px }
+.gutter { display: flex; align-items: center; justify-content: space-between; position: sticky; left: 0; z-index: 3; width: var(--gutter); flex: none; background: var(--surface); border-right: 1px solid var(--line); padding: 4px 12px; font-weight: 600; color: var(--ink); text-decoration: none; font-size: 13px }
 a.gutter:hover { background: var(--soft) }
 .gutter small { display: block; color: var(--muted); font-weight: 400 }
 .gutter b { border-radius: 16px; padding: 2px 8px; background: var(--hover); font-size: 12px }

@@ -49,7 +49,7 @@ def test_custom_dates_filter_bookings_inclusively(desk):
     assert (inp.period_start, inp.period_end) == (date(2026, 10, 24), date(2026, 11, 5))
     assert desk.state.res.bookings_in_period == 3        # E2, E3, E4 only
     page = call(desk, 'GET', '/')[1]
-    assert 'Pay period · 24 Oct 2026 – 05 Nov 2026' in page and 'Non-standard pay period' in page
+    assert '24 Oct 2026 – 05 Nov 2026' in page and 'Non-standard pay period' in page
 
 
 def test_standard_dates_show_no_warning_and_need_no_name(desk):

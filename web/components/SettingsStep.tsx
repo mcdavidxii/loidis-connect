@@ -6,7 +6,7 @@ import { DAYS, DAY_LABELS, type DayKey, type HoursBlock, type SettingsCarer, typ
 import { areaLabel } from "@/lib/areas";
 import { WORKING_DAYS_TEMPLATE, applyWorkingDays, matchWorkingDays, parseWorkingDaysCsv, suggestWorkingDays, type WorkingDaysMatch } from "@/lib/workingDays";
 import { useApp } from "./AppProvider";
-import { IconAdd, IconDelete, IconDownload, IconUpload, IconWarning } from "./icons";
+import { IconAdd, IconDelete, IconDownload, IconNext, IconUpload, IconWarning } from "./icons";
 import { Badge, Button, Notice, PageHeader, ScrollBox, inputCls, tableCls, tdCls, thCls } from "./ui";
 
 type Tab = "carers" | "clients" | "agency";
@@ -453,7 +453,7 @@ function CarersTab() {
 
       <div className="mt-6 border-t border-line pt-5"><h2 className="mb-3 text-base">{carer.name}</h2>
         <div className="space-y-5">
-          <div className="grid gap-4 sm:grid-cols-4">
+          <div className="grid gap-4 md:grid-cols-4">
             <Field label="Weekly maximum hours" hint={`Empty: the default, ${DEFAULT_WEEKLY_MAX_HOURS} h.`}>
               <input
                 type="number"
@@ -899,6 +899,7 @@ export function SettingsStep() {
             </Button>
             <Button variant="primary" onClick={() => setStep("run")}>
               Continue
+              <IconNext aria-hidden className="h-3.5 w-3.5" />
             </Button>
           </>
         }

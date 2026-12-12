@@ -19,7 +19,7 @@ def warn_ids(srv):
 def test_review_is_grouped_by_carer_with_severity_chips_and_plurals(desk):
     upload(desk, files())
     page = call(desk, 'GET', '/review')[1]
-    assert 'class="chips"' in page and 'Must fix</span>' in page and 'Warnings</span>' in page and 'Info</span>' in page
+    assert 'class="tally"' in page and 'Must fix</span>' in page and 'Warnings</span>' in page and 'Info</span>' in page
     assert 'id="review-type"' in page and 'id="review-carer"' in page and 'Show checked' in page
     assert page.count('class="panel carer-card"') >= 2
     card_a = re.search(r'<section class="panel carer-card" data-carer="test carer a".*?</section>', page, re.S)[0]
@@ -99,9 +99,8 @@ def test_final_totals_two_decimal_miles_total_row_and_unpriced_badge(desk):
     assert not re.search(r'<td class="n">\d+\.\d{3,}</td>', final)          # no 3+ decimal figures in the table
     assert re.search(r'<td class="n">\d+\.\d\d</td>', final)
     assert 'pill neutral' in final and 'rate not set' in final                # Test Carer B has no hourly rate
-    assert final.count('class="metrics"') == 1 and final.count('<strong>') >= 4
-    stats = re.search(r'<div class="metrics">(.*?)</div>\s*<section', final, re.S)[1]
-    assert len(re.findall(r'<strong>', stats)) == 4
+    stats = re.search(r'<div class="stats">(.*?)</div>\s*<section', final, re.S)[1]
+    assert final.count('class="stats"') == 1 and len(re.findall(r'class="card stat"', stats)) == 4
     assert 'Approvals recorded' not in final and 'warning(s)' not in final
 
 

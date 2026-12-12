@@ -27,7 +27,7 @@ if (table) {
     const term = search.value.trim().toLowerCase();
     let visible = 0;
     for (const row of body.rows) {
-      const match = [0, 1].some(i => row.cells[i].textContent.toLowerCase().includes(term));
+      const match = [0, 1].some(i => (row.cells[i].dataset.v || '').toLowerCase().includes(term));
       row.hidden = !match || (flagged.checked && !row.matches('.bad, .warn'));
       if (!row.hidden) visible++;
     }
@@ -58,15 +58,52 @@ if (dayPicker) {
   showDay();
 }
 
-// Keep navigation available without JavaScript. On phones collapse it after load.
-const menuToggle = document.querySelector('.menu-toggle');
-if (menuToggle) {
-  menuToggle.hidden = false;
-  menuToggle.addEventListener('click', () => {
-    const expanded = menuToggle.getAttribute('aria-expanded') === 'true';
-    menuToggle.setAttribute('aria-expanded', String(!expanded));
-    menuToggle.textContent = expanded ? 'Review steps' : 'Hide steps';
+// Navigation drawer on phones. Without JavaScript the sidebar stays a plain list at the top of the page (the `js` class
+// is what turns it into an overlay). Esc closes it, focus moves into it on open and back to the menu button on close.
+document.documentElement.classList.add('js');
+const menuButton = document.querySelector('.menu-btn');
+const sidebar = document.querySelector('#sidebar');
+if (menuButton && sidebar) {
+  menuButton.hidden = false;
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim';
+  scrim.hidden = true;
+  document.body.appendChild(scrim);
+  const phone = window.matchMedia('(max-width: 767px)');
+  const focusable = () => Array.from(sidebar.querySelectorAll('a[href], button:not([disabled])'));
+  const setOpen = open => {
+    sidebar.classList.toggle('open', open);
+    scrim.hidden = !open;
+    menuButton.setAttribute('aria-expanded', String(open));
+    menuButton.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+    if (open) {
+      sidebar.setAttribute('role', 'dialog');
+      sidebar.setAttribute('aria-modal', 'true');
+      (sidebar.querySelector('a[aria-current]') || focusable()[0]).focus();
+    } else {
+      sidebar.removeAttribute('role');
+      sidebar.removeAttribute('aria-modal');
+    }
+  };
+  const isOpen = () => sidebar.classList.contains('open');
+  menuButton.addEventListener('click', () => setOpen(!isOpen()));
+  scrim.addEventListener('click', () => { setOpen(false); menuButton.focus(); });
+  sidebar.addEventListener('click', event => { if (event.target.closest('a') && phone.matches) setOpen(false); });
+  document.addEventListener('keydown', event => {
+    if (!isOpen()) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setOpen(false);
+      menuButton.focus();
+    } else if (event.key === 'Tab') {   // keep Tab inside the open drawer
+      const items = focusable();
+      const first = items[0], last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
   });
+  const widen = () => { if (!phone.matches && isOpen()) setOpen(false); };
+  if (phone.addEventListener) phone.addEventListener('change', widen); else phone.addListener(widen);
 }
 
 const schedule = document.querySelector('.schedule');
