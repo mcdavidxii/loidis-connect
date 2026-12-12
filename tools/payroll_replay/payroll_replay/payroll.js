@@ -158,3 +158,47 @@ document.querySelectorAll('input[data-filter-rows]').forEach(input => {
     Array.from(table.rows).slice(1).forEach(row => { row.hidden = !row.textContent.toLowerCase().includes(term); });
   });
 });
+
+// Rate entry: Enter moves to the next rate box (Shift+Enter the previous), Arrow Up/Down move between rows.
+// Without this script the forms still submit with their button.
+document.querySelectorAll('form[data-rate-form]').forEach(form => {
+  const rates = Array.from(form.querySelectorAll('input[data-nav="rate"]'));
+  const adds = Array.from(form.querySelectorAll('input[data-nav="add"]'));
+  const after = form.querySelector('input[data-nav="after"]');
+  const go = (el) => { if (el) { el.focus(); if (el.select) el.select(); } };
+  const chain = [rates, adds];
+  chain.forEach(list => list.forEach((input, i) => {
+    input.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      const key = event.key;
+      if (key === 'Enter') {
+        event.preventDefault();
+        go(event.shiftKey ? list[i - 1] : (list[i + 1] || after));
+      } else if ((key === 'ArrowDown' || key === 'ArrowUp') && list === rates) {
+        event.preventDefault();
+        go(rates[i + (key === 'ArrowDown' ? 1 : -1)]);
+      }
+    });
+  }));
+});
+
+// Review page: filter items by type and carer; hide empty cards.
+const reviewType = document.querySelector('#review-type');
+const reviewCarer = document.querySelector('#review-carer');
+if (reviewType && reviewCarer) {
+  const apply = () => {
+    const type = reviewType.value, term = reviewCarer.value.trim().toLowerCase();
+    document.querySelectorAll('.carer-card').forEach(card => {
+      const nameOk = !term || (card.dataset.carer || '').includes(term);
+      let shown = 0;
+      card.querySelectorAll('details.item[data-type]').forEach(item => {
+        const ok = nameOk && (!type || item.dataset.type === type);
+        item.hidden = !ok;
+        if (ok) shown++;
+      });
+      card.hidden = !nameOk || (card.querySelector('details.item[data-type]') !== null && shown === 0);
+    });
+  };
+  reviewType.addEventListener('change', apply);
+  reviewCarer.addEventListener('input', apply);
+}

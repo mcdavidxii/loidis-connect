@@ -226,18 +226,18 @@ def visits_html(st, refs, uid):
             escape(name), escape(when), escape(b.btype or "Booking"), b.minutes, "Cancelled" if b.cancelled else "Active", escape(where)))
     if not rows:
         return ""
-    return ('<details class="visit-list"><summary>%d visit(s) affected</summary><label for="%s">Search these visits</label>'
+    return ('<details class="visit-list"><summary>%s affected</summary><label for="%s">Search these visits</label>'
             '<input type="search" id="%s" data-filter-rows placeholder="Client, date, type or row">'
             '<table><tr><th>Client</th><th>Date and time</th><th>Type</th><th class="n">Length</th><th>Status</th><th>Export row</th></tr>%s</table></details>'
-            % (len(rows), uid, uid, "".join(rows)))
+            % ("1 visit" if len(rows) == 1 else "%d visits" % len(rows), uid, uid, "".join(rows)))
 
 
-def rich(st, issue, explanation, uid="v0"):
+def rich(st, issue, explanation, uid="v0", show_text=True):
     """Detail plus effect on pay, what to do and the affected visits, as escaped HTML."""
     effect, todo = guidance(issue.item)
     text = explanation.split(" Visits: ")[0] if issue.refs else explanation
     return ("%s<p><em>Effect on pay:</em> %s</p><p><em>What to do:</em> %s</p>%s" %
-            (escape(text), escape(effect), escape(todo), visits_html(st, issue.refs, uid) if issue.refs else ""))
+            (("<p>%s</p>" % escape(text)) if show_text else "", escape(effect), escape(todo), visits_html(st, issue.refs, uid) if issue.refs else ""))
 
 
 def explain(st, key, issue):

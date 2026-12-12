@@ -119,6 +119,8 @@ class State:
         self.cmp_review: list = []
         self.error: Optional[str] = None
         self.runs = 0
+        self.checked: Dict[str, dict] = {}   # review item id -> {"by", "at"}: warnings the office has checked (memory only)
+        self.reviewer = ""                   # name typed once per session for checks
         self.by_code: Dict[str, str] = {}
         self.plan = None
         self.routers = None  # kept between runs so an action does not re-fetch every distance
@@ -264,6 +266,7 @@ class State:
                 (self.upload, self.session_inputs, self.adj_dir, self.a.period, self.a.final, self.a.team) = before[:-1]
                 return
             self.blank = False
+            self.checked, self.reviewer = {}, ""
 
     # -- derived figures
     def carer_totals(self, key: str) -> dict:
@@ -538,28 +541,28 @@ def render_rate_forms(st: State, csrf: str) -> str:
     u, res, inp = st.upload, st.res, st.inp
     b = ('<section class="panel"><h2>Company rates</h2><p>A blank rate is "rate not set": its amounts stay blank. Any change is recorded '
          'with your name in the final review and the export.</p>'
-         f'<form class="card" method="post" action="/settings/rates">{csrf}<table><tr><th>Rate</th><th>Value</th><th>Source</th></tr>')
+         f'<form class="card" method="post" action="/settings/rates" data-rate-form>{csrf}<table><tr><th>Rate</th><th>Value</th><th>Source</th></tr>')
     for f, (label, unit) in rates_source.COMPANY_FIELDS.items():
         v, d = u["rates"].get(f), rates_source.COMPANY_DEFAULTS[f]
         src = (rates_source.PREFILL_NOTE if v == d else "Cleared: rate not set" if v is None else "Changed in this session (was £%s)" % d)
-        b += ('<tr><td>%s (%s)</td><td><input name="%s" type="number" min="0" max="9999.99" step="0.01" value="%s"></td><td>%s</td></tr>'
+        b += ('<tr><td>%s (%s)</td><td><input name="%s" type="number" min="0" max="9999.99" step="0.01" value="%s" data-nav="rate"></td><td>%s</td></tr>'
               % (e(label), e(unit), f, "" if v is None else e(v), e(src)))
-    b += ('</table><label>Changed by (your name)</label><input name="changed_by" maxlength="100">'
+    b += ('</table><label>Changed by (your name)</label><input name="changed_by" maxlength="100" data-nav="after">'
           '<button type="submit">Save rates and run the calculation again</button></form></section>')
     b += ('<section class="panel"><h2>Hourly rates per carer</h2>'
           f'<p>Source: {e(u["carer_source"])}. An uploaded rates file replaces the office rates file for the run. A carer with no rate shows "no rate" '
           'and their hours are left unpriced.</p>'
-          f'<form class="card" method="post" action="/settings/carer-rates">{csrf}<table><tr><th>Carer</th><th>Hourly rate (£)</th><th>Source</th></tr>')
+          f'<form class="card" method="post" action="/settings/carer-rates" data-rate-form>{csrf}<table><tr><th>Carer</th><th>Hourly rate (£)</th><th>Source</th></tr>')
     end = inp.period_end
     for key in sorted(res.carers, key=lambda k: res.names.get(k, k).casefold()):
         name = res.names.get(key, key)
         cur = [r for d, r in inp.rates.get(key, []) if d <= end]
         src = ("Changed in this session" if norm(name) in {norm(n) for n in u["carer_edits"]} else u["carer_source"].capitalize() if cur else "No rate")
-        b += ('<tr><td>%s</td><td><input name="rate_%s" inputmode="decimal" value="%s"></td><td>%s</td></tr>'
+        b += ('<tr><td>%s</td><td><input name="rate_%s" inputmode="decimal" value="%s" data-nav="rate"></td><td>%s</td></tr>'
               % (e(name), e(res.codes.get(key, "")), e(cur[-1]) if cur else "", e(src)))
-    b += ('</table><h3>Add a carer</h3><label>Carer name (as in the bookings)</label><input name="new_name" maxlength="100">'
-          '<label>Hourly rate (£)</label><input name="new_rate" inputmode="decimal">'
-          '<label>Changed by (your name)</label><input name="changed_by" maxlength="100">'
+    b += ('</table><h3>Add a carer</h3><label>Carer name (as in the bookings)</label><input name="new_name" maxlength="100" data-nav="add">'
+          '<label>Hourly rate (£)</label><input name="new_rate" inputmode="decimal" data-nav="add">'
+          '<label>Changed by (your name)</label><input name="changed_by" maxlength="100" data-nav="after">'
           '<button type="submit">Save rates and run the calculation again</button></form></section>')
     if u["rate_log"]:
         b += ('<section class="panel"><h2>Rate changes in this draft</h2><table><tr><th>Rate</th><th>Was</th><th>Now</th><th>By</th><th>When</th></tr>%s</table></section>'
@@ -641,12 +644,14 @@ def render_export(st: State, csrf: str, error: str = "") -> str:
     if info["errors"]:
         b += '<p class="flow-warning">Export is blocked until the %d item(s) marked Must fix are resolved. <a href="/final">See them →</a></p>' % len(info["errors"])
     else:
-        n = len(info["warnings"])
+        n = len(finalise.unchecked_warnings(st, info))
         b += '<form method="post" action="/export">%s' % csrf
         if n:
-            b += ('<p class="flow-warning">There are %d warning(s). <a href="/final">Read them first →</a></p>'
-                  '<label><input type="checkbox" name="ack" value="yes" required> I have read the %d warning(s) and want to export with them unresolved.</label>'
-                  '<input type="hidden" name="ack_count" value="%d">' % (n, n, n))
+            b += ('<p class="flow-warning">%s not checked yet. <a href="/review">Check them on the review page →</a></p>'
+                  '<label><input type="checkbox" name="ack" value="yes" required> Export anyway with %s unchecked.</label>'
+                  '<input type="hidden" name="ack_count" value="%d">' % (finalise.plural(n, "warning is", "warnings are"), finalise.plural(n, "warning"), n))
+        elif info["warnings"]:
+            b += '<p class="muted">All %s have been checked.</p>' % finalise.plural(len(info["warnings"]), "warning")
         b += '<button type="submit">Download %s</button></form>' % ("draft (zip of CSV files)" if info["pending"] else "zip of CSV files")
     b += '</section>'
     return page("Export", b, st)
@@ -839,47 +844,139 @@ def render_carer(st: State, code: str) -> Optional[str]:
     return page(name, b, st, "Carers")
 
 
-def render_review(st: State) -> str:
+def _pill(tone: str, text: str) -> str:
+    return '<span class="pill %s">%s</span>' % (tone, e(text))
+
+
+SEVERITY = {"must": ("bad", "Must fix"), "warn": ("warn", "Warning"), "info": ("info", "Info"), "ok": ("ok", "OK")}
+
+
+def _summary(text: str) -> str:
+    """One line: the first sentence."""
+    first = text.split(". ")[0].rstrip(".")
+    return first + "."
+
+
+def _long(text: str) -> bool:
+    return _summary(text) != text.rstrip(".") + "." or len(text) > 140
+
+
+def render_review(st: State, csrf: str = "", q: Optional[dict] = None, notice: str = "") -> str:
+    """Review items grouped by carer. A warning can be marked as checked (in memory); that is the same check the final review and export use."""
+    q = q or {}
     res = st.res
-    checks, notes = review_bookings.sections(st)
-    groups: "OrderedDict[str, list]" = OrderedDict()
-    for k, i in sorted(review_bookings.issues(st), key=lambda t: (t[1].item, res.codes.get(t[0], "~") if t[0] else "~")):
-        if i.item == "booking without a location" and (checks or notes):
-            continue  # The day book supplies the complete visits, including all allocated carers.
+    show_checked = bool(q.get("show"))
+    info = finalise.classify(st)
+    ck = finalise.checked_map(st)
+    checks_html, notes_html = review_bookings.sections(st)
+    entries = []  # (key, Issue, title, explanation, id, severity)
+    for k, i in review_bookings.issues(st):
         title, explanation = review_bookings.explain(st, k, i)
-        groups.setdefault(title, []).append((k, explanation, i))
-    count = review_bookings.check_count(st)
-    b = _error_box(st) + ('<p>%d %s to check. Select a carer’s name to see the details.</p>'
-                          % (count, "item" if count == 1 else "items") if count else "<p>No outstanding flags.</p>")
-    if notes:
-        b += '<p><a href="#routine">View bookings excluded by mileage settings ↓</a></p>'
-        notes = '<div id="routine">' + notes + '</div>'
-    b += checks
-    for item, entries in groups.items():
-        b += "<h2>%s (%d)</h2>" % (e(item[:1].upper() + item[1:]), len(entries))
-        linked = [(k, d, i) for k, d, i in entries if k in res.codes]
-        for n, (k, d, i) in enumerate(entries):
-            if k not in res.codes:
-                b += '<div class="panel">%s</div>' % review_bookings.rich(st, i, d, "u%d-%d" % (len(b), n))
-        if linked:
-            b += "<table><tr><th>Carer</th><th>Detail</th></tr>"
-            for n, (k, d, i) in enumerate(linked):
-                who = '<a href="/carer/%s">%s</a>' % (e(res.codes[k]), e(res.names.get(k, k)))
-                b += "<tr><td>%s</td><td>%s</td></tr>" % (who, review_bookings.rich(st, i, d, "l%d-%d" % (len(b), n)))
-            b += "</table>"
+        sev = "must" if i.item in finalise.BLOCKING else "warn"
+        entries.append((k, i, title, explanation, finalise.item_id(k, i.item, i.detail), sev))
+    known_ids = {x[4] for x in entries}
+    general = [(w[1], w[1], finalise.tidy(w[2]), finalise.item_id(*w)) for w in info["warnings"] if finalise.item_id(*w) not in known_ids]
+    n_must = sum(1 for x in entries if x[5] == "must")
+    n_warn = sum(1 for x in entries if x[5] == "warn") + len(general)
+    n_info = len([r for r, ids in review_bookings.excluded(st).items() if ids and r == review_bookings.EXPECTED]) + len(st.cmp_review)
+    types = sorted({x[2] for x in entries} | {g[1] for g in general})
+    reviewer = getattr(st, "reviewer", "")
+
+    def check_form(iid: str, checked: bool) -> str:
+        if checked:
+            c = ck[iid]
+            return ('<form class="inline" method="post" action="/review/check">%s<input type="hidden" name="id" value="%s">'
+                    '<input type="hidden" name="action" value="uncheck"><span class="muted">Checked by %s, %s</span> '
+                    '<button type="submit" class="secondary">Undo</button></form>' % (csrf, e(iid), e(c["by"]), e(c["at"])))
+        name = ('<input type="hidden" name="reviewer" value="%s">' % e(reviewer) if reviewer else
+                '<label class="inline-label">Your name <input name="reviewer" maxlength="100" required></label>')
+        return ('<form class="inline check-form" method="post" action="/review/check">%s<input type="hidden" name="id" value="%s">'
+                '<input type="hidden" name="action" value="check">%s<button type="submit">Mark as checked</button></form>' % (csrf, e(iid), name))
+
+    def item_row(key, item, title, summary, iid, sev, body_html, code):
+        is_ck = sev == "warn" and iid in ck
+        if is_ck and not show_checked:
+            return ""
+        tone, label = SEVERITY[sev]
+        top = ('<summary>%s <strong>%s</strong> <span class="item-sum">%s</span>%s</summary>'
+               % (_pill(tone, label), e(title[:1].upper() + title[1:]), e(summary), " " + _pill("ok", "Checked") if is_ck else ""))
+        if sev == "must":
+            foot = '<p class="fix"><strong>How to fix:</strong> <a href="%s">Open the page that fixes this →</a> The export stays blocked until it is fixed.</p>' % e(finalise.fix_link(item, key, code))
+        else:
+            foot = '<div class="check-row">%s</div>' % check_form(iid, is_ck)
+        return ('<details class="item" id="i-%s" data-type="%s" data-sev="%s"%s>%s<div class="item-body">%s%s</div></details>'
+                % (e(iid), e(title), sev, " data-checked" if is_ck else "", top, body_html, foot))
+
+    cards, quiet = [], []
+    by_carer: Dict[str, list] = {}
+    loose = []
+    for x in entries:
+        (by_carer.setdefault(x[0], []) if x[0] in res.carers else loose).append(x)
+    status = finalise.carer_status(st, info)
+    for key in sorted(res.carers, key=lambda k: res.names.get(k, k).casefold()):
+        code, name = res.codes.get(key, ""), res.names.get(key, key)
+        t = (st.carer_totals(key) if hasattr(st, "carer_totals") else
+             {"base": ZERO, "waking": ZERO, "leave": ZERO, "miles": ZERO, "extra": ZERO, "total": ZERO, "unset": 0, "lines": 0}) if by_carer.get(key) else None
+        rows = "".join(item_row(key, i.item, title, _summary(finalise.tidy(expl.split(" Visits: ")[0])), iid, sev,
+                                review_bookings.rich(st, i, finalise.tidy(expl), "u-" + iid, show_text=_long(finalise.tidy(expl.split(" Visits: ")[0]))), code)
+                       for _k, i, title, expl, iid, sev in by_carer.get(key, []))
+        stat = status.get(key, "ok")
+        tone = {"must": "bad", "warn": "warn", "ok": "ok"}[stat]
+        label = {"must": "Must fix", "warn": "Warning", "ok": "OK"}[stat]
+        if not by_carer.get(key):
+            quiet.append('<li><a href="/carer/%s">%s</a> %s</li>' % (e(code), e(name), _pill("ok", "OK")))
+            continue
+        cards.append(
+            '<section class="panel carer-card" data-carer="%s" data-status="%s"><header><h2><a href="/carer/%s">%s</a></h2>%s'
+            '<span class="carer-figs">%s h · %s mi · %s</span></header>%s</section>'
+            % (e(name.casefold()), stat, e(code), e(name), _pill(tone, label), e(t["base"] + t["waking"] + t["leave"]),
+               e("%.2f" % (t["miles"] + t["extra"])), e(amount_text(t["total"], t["unset"], t["lines"])), rows or '<p class="muted">All checked.</p>'))
+    gen_rows = ""
+    for _k, i, title, expl, iid, sev in loose:
+        gen_rows += item_row(None, i.item, title, _summary(finalise.tidy(expl.split(" Visits: ")[0])), iid, sev,
+                             review_bookings.rich(st, i, finalise.tidy(expl), "u-" + iid, show_text=_long(finalise.tidy(expl.split(" Visits: ")[0]))), "")
+    for item, title, summary, iid in general:
+        body = ""
+        effect, todo = review_bookings.guidance(item)
+        body += "<p><em>Effect on pay:</em> %s</p><p><em>What to do:</em> %s</p>" % (e(effect), e(todo))
+        gen_rows += item_row(None, item, title, summary, iid, "warn", body, "")
+    if gen_rows or checks_html:
+        cards.insert(0, '<section class="panel carer-card" data-carer="all bookings" data-status="warn"><header><h2>Not tied to one carer</h2>%s'
+                        '<span class="carer-figs">Bookings and journeys</span></header>%s%s</section>'
+                     % (_pill("warn", "Warning"), gen_rows,
+                        '<details class="item"><summary>%s <strong>Show the bookings behind these</strong></summary><div class="item-body">%s</div></details>' % (_pill("info", "Info"), checks_html) if checks_html else ""))
+    b = _error_box(st)
+    if notice:
+        b += '<div class="msg err">%s</div>' % e(notice)
+    chips = ('<div class="chips"><span class="chip bad"><strong>%d</strong> Must fix</span><span class="chip warn"><strong>%d</strong> Warnings</span>'
+             '<span class="chip info"><strong>%d</strong> Info</span><span class="chip ok"><strong>%d</strong> Checked</span></div>'
+             % (n_must, n_warn - len([1 for x in entries if x[5] == "warn" and x[4] in ck]), n_info, len([1 for w in info["warnings"] if finalise.item_id(*w) in ck])))
+    b += chips
+    b += ('<div class="filters" id="review-filters"><label for="review-type">Type</label><select id="review-type"><option value="">All types</option>%s</select>'
+          '<label for="review-carer">Carer</label><input type="search" id="review-carer" placeholder="Search carers">'
+          '<a class="toggle" href="%s">%s</a></div>'
+          % ("".join('<option>%s</option>' % e(t_) for t_ in types), "/review" if show_checked else "/review?show=checked",
+             "Hide checked" if show_checked else "Show checked"))
+    if not (n_must or n_warn or n_info):
+        b += "<p>No outstanding flags.</p>"
+    b += "".join(cards)
+    if quiet:
+        b += '<details class="panel"><summary>No issues (%d)</summary><ul class="quiet">%s</ul></details>' % (len(quiet), "".join(quiet))
+    if notes_html:
+        b += '<details class="panel" id="routine"><summary>Information: bookings excluded by mileage settings</summary>%s</details>' % notes_html
     if st.cmp_review:
         cg: "OrderedDict[str, list]" = OrderedDict()
         for c, i, d in sorted(st.cmp_review, key=lambda t: (t[1], t[0])):
             cg.setdefault(i, []).append((c, d))
         b += "<h2>Compare review items</h2>"
-        for item, entries in cg.items():
-            b += "<h3>%s (%d)</h3><table><tr><th>Carer</th><th>Detail</th></tr>" % (e(item), len(entries))
-            for c, d in entries:
+        for item, items in cg.items():
+            b += "<h3>%s (%d)</h3><table><tr><th>Carer</th><th>Detail</th></tr>" % (e(item), len(items))
+            for c, d in items:
                 k = st.by_code.get(c)
                 who = "<a href=\"/carer/%s\">%s</a>" % (e(c), e(res.names.get(k, c))) if k else e(c)
                 b += "<tr><td>%s</td><td>%s</td></tr>" % (who, e(d))
             b += "</table>"
-    return page("Review items", b + notes, st)
+    return page("Review carers and exceptions", b, st)
 
 
 def _carer_options(st: State, selected: str = "") -> str:
@@ -1567,7 +1664,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/carers":
                 return self._html(render_carers(st))
             if path == "/review":
-                return self._html(render_review(st))
+                return self._html(render_review(st, csrf, q))
             if path == "/adjustments":
                 return self._html(render_adjustments(st, csrf, selected=(q.get("carer") or [""])[0]))
             if path == "/proposals":
@@ -1637,6 +1734,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._redirect("/")
             if path == "/export" and st.res is not None:
                 return self._post_export(st, form)
+            if path == "/review/check" and st.res is not None:
+                return self._post_check(st, form)
             m = re.fullmatch(r"/settings/(rates|carer-rates)", path)
             if m and st.res is not None and st.upload is not None:
                 return self._post_rates(st, "company" if m.group(1) == "rates" else "carer", form)
@@ -1700,14 +1799,35 @@ class Handler(BaseHTTPRequestHandler):
         info = finalise.classify(st)
         if info["errors"]:
             return self._html(render_export(st, csrf, "The export is blocked: fix the items marked Must fix first."), 400)
-        n = len(info["warnings"])
+        n = len(finalise.unchecked_warnings(st, info))
         if n and (form.get("ack") != "yes" or form.get("ack_count") != str(n)):
-            return self._html(render_export(st, csrf, "Tick the box to confirm you have read the %d warning(s)." % n), 400)
+            return self._html(render_export(st, csrf, "Check the %s on the review page, or tick the box to export with them unchecked." % finalise.plural(n, "warning")), 400)
         rows = [r for _n, r in _decision_rows(st)]
-        data = finalise.build_zip(st, [{"action_id": r.get("actionid", "").strip(), "decided_by": r.get("decidedby", "")} for r in rows], n)
+        data = finalise.build_zip(st, [{"action_id": r.get("actionid", "").strip(), "decided_by": r.get("decidedby", "")} for r in rows],
+                                  len(info["warnings"]) - n)
         name = "payroll-%s-%s.zip" % (finalise.period_file_part(st), "DRAFT" if info["pending"] else "approvals-recorded")
         self._send(200, "application/zip", data,
                    [("Content-Disposition", 'attachment; filename="%s"' % name)])
+
+    def _post_check(self, st: State, form: Dict[str, str]) -> None:
+        """Mark a warning as checked (or undo it). Must-fix items can never be checked away."""
+        csrf = _csrf(self)
+        info = finalise.classify(st)
+        iid, action = form.get("id", ""), form.get("action", "check")
+        warn = {finalise.item_id(*w) for w in info["warnings"]}
+        if iid not in warn:
+            msg = ("A Must fix item cannot be marked as checked: fix its cause first." if iid in {finalise.item_id(*x) for x in info["errors"]}
+                   else "That item is no longer on the list.")
+            return self._html(render_review(st, csrf, {}, msg), 400)
+        if action == "uncheck":
+            st.checked.pop(iid, None)
+        else:
+            name = " ".join((form.get("reviewer") or st.reviewer or "").split())[:100]
+            if not name:
+                return self._html(render_review(st, csrf, {}, "Enter your name so the check is recorded against someone."), 400)
+            st.reviewer = name
+            st.checked[iid] = {"by": name, "at": datetime.now().strftime("%Y-%m-%d %H:%M")}
+        return self._redirect("/review#i-" + iid)
 
     def _post_rates(self, st: State, kind: str, form: Dict[str, str]) -> None:
         csrf = _csrf(self)

@@ -5,7 +5,9 @@ can be acknowledged. The download is labelled DRAFT until every proposed change 
 
 from __future__ import annotations
 
+import hashlib
 import io
+import re
 from collections import OrderedDict
 from datetime import datetime
 from decimal import Decimal
@@ -43,6 +45,62 @@ def classify(st) -> Dict[str, list]:
             warnings.append((None, title, "%d booking(s) are left out of the route calculation, so mileage may be incomplete." % len(ids)))
     pending = [p for p in (st.plan.proposals if st.plan else []) if p.state not in ("approved", "rejected")]
     return {"errors": errors, "warnings": warnings, "pending": pending}
+
+
+def plural(n: int, one: str, many: Optional[str] = None) -> str:
+    return "%d %s" % (n, one if n == 1 else (many or one + "s"))
+
+
+_PLURAL = re.compile(r"(\d+) ([A-Za-z-]+)\(s\)(?: (have|were|are|has|was|is)\b)?")
+_VERB = {"have": ("has", "have"), "has": ("has", "have"), "were": ("was", "were"), "was": ("was", "were"), "are": ("is", "are"), "is": ("is", "are")}
+
+
+def tidy(text: str) -> str:
+    """Proper plurals for display: '1 visit(s) have' -> '1 visit has', '2 visit(s)' -> '2 visits'. Ids and data keep the raw text."""
+    def fix(m):
+        n, word, verb = int(m[1]), m[2], m[3]
+        out = "%d %s" % (n, word if n == 1 else word + "s")
+        return out + (" " + _VERB[verb][0 if n == 1 else 1] if verb else "")
+    return _PLURAL.sub(fix, text)
+
+
+def item_id(key, title: str, detail: str) -> str:
+    """A stable id for one review item, so a check survives a re-run that leaves the item unchanged."""
+    return hashlib.sha1(("%s|%s|%s" % (key or "", title, detail)).encode("utf-8")).hexdigest()[:12]
+
+
+def checked_map(st) -> dict:
+    return getattr(st, "checked", None) or {}
+
+
+def unchecked_warnings(st, info: dict) -> list:
+    ck = checked_map(st)
+    return [w for w in info["warnings"] if item_id(*w) not in ck]
+
+
+def carer_status(st, info: dict) -> Dict[str, str]:
+    """carer key -> 'must' (unfixed must-fix item), 'warn' (warning not yet checked) or 'ok'."""
+    ck = checked_map(st)
+    out = {k: "ok" for k in st.res.carers}
+    for key, title, detail in info["warnings"]:
+        if key in out and item_id(key, title, detail) not in ck and out[key] == "ok":
+            out[key] = "warn"
+    for key, _t, _d in info["errors"]:
+        if key in out:
+            out[key] = "must"
+    return out
+
+
+def fix_link(title: str, key, code: str = "") -> str:
+    if title in ("no rate", "rate not set"):
+        return "/settings"
+    if title in ("negative quantity", "negative mileage", "unresolved carer name", "adjustment without reason or approver", "action needs review"):
+        return "/adjustments" if title != "action needs review" else "/proposals"
+    if title == "mileage unknown" and code:
+        return "/carer/" + code
+    if title in ("mileage unknown", "legs with unknown distance", "journeys not measured"):
+        return "/mileage"
+    return "/carer/" + code if code else "/validate"
 
 
 def period_file_part(st) -> str:
@@ -94,12 +152,43 @@ def carer_rows(st) -> List[dict]:
     return rows
 
 
+def readiness(st, info: dict) -> dict:
+    """The final-review banner and checklist. Each line: (state 'ok'|'bad'|'warn', text, link)."""
+    rows = carer_rows(st)
+    miss = sum(1 for r in rows if r["no_rate"])
+    ck = checked_map(st)
+    warn_total = len(info["warnings"])
+    unchecked = len(unchecked_warnings(st, info))
+    pend = len(info["pending"])
+    from .util import is_standard
+    std = is_standard(st.inp.period_start, st.inp.period_end)
+    u = getattr(st, "upload", None) or {}
+    if info["errors"]:
+        head, tone = "Not ready: %s" % plural(len(info["errors"]), "item") + " to fix first", "bad"
+        head = "Not ready: %d must fix" % len(info["errors"])
+    elif unchecked:
+        head, tone = "%s to check" % plural(unchecked, "warning"), "warn"
+    elif pend:
+        head, tone = "Not ready: %s waiting for a decision" % plural(pend, "correction"), "warn"
+    else:
+        head, tone = "Ready to export", "ok"
+    checks = [
+        ("ok", "Files checked", "/validate"),
+        ("ok" if not miss else "warn", "Rates set" + (" (%d missing)" % miss if miss else ""), "/settings"),
+        ("ok" if not info["errors"] else "bad", "Must-fix items" + (" (%d left)" % len(info["errors"]) if info["errors"] else " (none)"), "/review"),
+        ("ok" if not pend else "warn", "Corrections decided" + (" (%d waiting)" % pend if pend else ""), "/proposals"),
+        ("ok" if not unchecked else "warn", "Warnings checked (%d of %d)" % (warn_total - unchecked, warn_total), "/review"),
+        ("ok" if std else "warn", "Pay period: " + ("standard (24th to 23rd)" if std else "non-standard, set by %s" % (u.get("period_by") or "not named")), "/upload"),
+    ]
+    return {"head": head, "tone": tone, "checks": checks, "unchecked": unchecked}
+
+
 def status_label(st, info: dict, acknowledged: int = 0) -> str:
     if info["errors"]:
-        return "DRAFT - blocked: %d item(s) must be fixed first" % len(info["errors"])
+        return "DRAFT - blocked: %s must be fixed first" % plural(len(info["errors"]), "item")
     if info["pending"]:
-        return "DRAFT - %d proposed change(s) not yet approved or rejected" % len(info["pending"])
-    return "Approvals recorded - office review still required before any payment (%d warning(s) acknowledged)" % acknowledged
+        return "DRAFT - %s not yet approved or rejected" % plural(len(info["pending"]), "proposed change")
+    return "No open approvals. Office review is still required before any payment. Warnings checked: %d of %d." % (acknowledged, len(info["warnings"]))
 
 
 def build_zip(st, decisions: List[dict], acknowledged: int) -> bytes:
@@ -129,11 +218,14 @@ def build_zip(st, decisions: List[dict], acknowledged: int) -> bytes:
         [_safe(res.names.get(l.key, l.key)), l.bucket, l.quantity, l.unit, "rate not set" if l.rate is None else l.rate,
          "no rate" if l.amount is None else l.amount, _safe(l.notes)]
         for l in sorted(res.lines, key=lambda l: (res.names.get(l.key, l.key).casefold(), l.bucket))]
-    items = [["Level", "Carer", "Item", "Detail", "Effect on pay", "What to do"]]
+    items = [["Level", "Carer", "Item", "Detail", "Effect on pay", "What to do", "Checked by"]]
+    ck = checked_map(st)
     for level, rows in (("Must fix", info["errors"]), ("Warning", info["warnings"])):
         for key, title, detail in rows:
             effect, todo = review_bookings.guidance(title)
-            items.append([level, _safe(res.names.get(key, "") if key else ""), title, _safe(detail), effect, todo])
+            c = ck.get(item_id(key, title, detail)) if level == "Warning" else None
+            items.append([level, _safe(res.names.get(key, "") if key else ""), title, _safe(tidy(detail)), effect, todo,
+                          _safe("%s on %s" % (c["by"], c["at"])) if c else ""])
     files["4_open_items.csv"] = items
     if st.plan is not None and st.plan.active:
         f = lambda v: "not measured" if v is None else v

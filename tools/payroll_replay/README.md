@@ -83,6 +83,12 @@ Rules for an upload-started run:
   `--snapshot-dir` so the default folder is not used.
 - **Mileage:** with locations, visit-to-visit "rules" miles are the pay line and CareLineLive booked ("office") miles are
   shown beside them (Mileage page). Home journeys are not paid, so a missing carer home address raises no warning.
+- **Review by carer, with shared checks.**
+  - Step 5 groups items by carer (severity badge, expandable Effect on pay / What to do / affected visits), with Must fix / Warnings / Info chips, a type filter, a carer search and a "Show checked" link.
+  - "Mark as checked" (warnings only, in memory, reviewer name typed once per session) is the same acknowledgement the Final review and export use; the export asks only for the warnings still unchecked, and its open-items CSV records who checked each.
+  - Must-fix items cannot be checked away; they link to the page that fixes them.
+  - Step 7 opens with a readiness banner and checklist (files, rates, must fix, corrections, warnings checked, pay period), four stats, totals per carer with a Total row (miles to 2 decimals; an unpriced carer shows "+ rate not set"), and a compact open-items list linking back to step 5.
+  - On the Settings page, Enter in a rate box moves to the next one (Shift+Enter back, arrow keys up and down, last box to "Changed by"). This is plain JavaScript in `payroll.js`; without it the forms still submit with the button.
 - **Pay period is a start and an end date (both included).**
   - The closing-month picker fills 24th to 23rd. Any other dates need your name in "Period set by"; the end must be after the start, and a
     period over 45 days is refused (over 35 days is allowed with a warning in the final review).

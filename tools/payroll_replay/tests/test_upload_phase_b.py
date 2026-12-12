@@ -194,7 +194,7 @@ def test_acknowledgement_needed_for_warnings(plain):
     info = ui.finalise.classify(plain.state)
     assert info['warnings'] and not info['errors']
     s, body, _ = post(plain, '/export', {})
-    assert s == 400 and 'Tick the box' in body
+    assert s == 400 and 'tick the box' in body
     s, _b, r = post(plain, '/export', {'ack': 'yes', 'ack_count': str(len(info['warnings']))})
     assert s == 200 and 'attachment' in r.getheader('Content-Disposition')
 
@@ -253,7 +253,7 @@ def test_warnings_answer_the_four_questions_and_list_visits(plain):
     body = call(plain, 'GET', '/review')[1]
     assert 'Missing clocking' in body
     assert 'Effect on pay' in body and 'What to do' in body                       # effect and action
-    assert 'visit(s) affected' in body and 'data-filter-rows' in body             # listed one by one, searchable
+    assert 'visits affected' in body or '1 visit affected' in body and 'data-filter-rows' in body             # listed one by one, searchable
     assert 'Sample Client One' in body and 'Mon 26 Oct 2026' in body or 'Tue 27 Oct 2026' in body
     assert 'Home Visit' in body and 'file 1 row 5' in body and 'Active' in body   # type, export row, cancelled flag
     carer = call(plain, 'GET', '/carer/' + code(plain, 'Test Carer B'))[1]

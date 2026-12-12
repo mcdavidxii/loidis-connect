@@ -276,7 +276,7 @@ def test_local_itinerary_and_review_flow(eserver):
                                    (code, code_of(srv, "Test Carer B")))[1]
     assert 'href="/final"' in req(srv, "GET", "/mileage")[1]
     s, body, _ = req(srv, "GET", "/final")
-    assert s == 200 and "Step 7 of 8" in body and "Current draft" in body
+    assert s == 200 and "Step 7 of 8" in body and "Totals per carer" in body
     assert "Fake Client" not in body and "Test Carer A" in body  # totals per carer by name, never client names
 
 
